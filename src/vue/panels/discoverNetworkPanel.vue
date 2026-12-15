@@ -24,6 +24,11 @@ with this file. If not, see
 
 <template>
   <div class="discover_container">
+    <div class="assistant_banner">
+      <md-icon>assignment_turned_in</md-icon>
+      <span>Découverte rapide, inventaire des points, supervision de test et rapport de commissioning :</span>
+      <md-button class="md-dense md-primary" @click="openAssistant">Assistant d'intégration</md-button>
+    </div>
     <!-- <md-field>
          <label>Network Name</label>
          <md-input v-model="network.name"></md-input>
@@ -135,6 +140,7 @@ import { STATES as DEVICE_DISCOVER_STATES } from "spinal-connector-service";
 
 import BroadcastTemplate from "../components/broadcastTemplate.vue";
 import UnicastTemplate from "../components/unicastTemplate.vue";
+const { spinalPanelManagerService } = require("spinal-env-viewer-panel-manager-service");
 
 export default {
   name: "discoverNetworkPanel",
@@ -169,7 +175,7 @@ export default {
     };
   },
   methods: {
-    async opened({ graph, context, organ, networkInfo }) {
+    async opened({ graph, context, organ, networkInfo, prefillIps }) {
       this.graph = graph;
       this.context = context;
       this.organ = organ;
@@ -177,9 +183,21 @@ export default {
       if (networkInfo) this.network.name = networkInfo.name;
 
       if (typeof this.spinalDiscover !== "undefined") this.reInitDevice();
+
+      // automates validés dans l'assistant d'intégration : découverte unicast ciblée (adresse + deviceId)
+      if (Array.isArray(prefillIps) && prefillIps.length) {
+        this.network.discoveryMode = "unicast";
+        this.network.useBroadcast = false;
+        this.network.ips = prefillIps.map((ip, index) => ({ id: index, process: "unicast", address: ip.address, deviceId: ip.deviceId }));
+      }
     },
 
     closed() { },
+
+    /** ouvre le panneau « Assistant d'intégration BACnet » sur le même organ */
+    openAssistant() {
+      spinalPanelManagerService.openPanel("bacnetAssistantPanel", { graph: this.graph, context: this.context, organ: this.organ });
+    },
 
     reInitDevice() {
       this.spinalDiscover = undefined;
@@ -383,6 +401,21 @@ export default {
   flex-direction: column;
   align-items: center;
   gap: 10px;
+}
+
+.discover_container .assistant_banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+  font-size: 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  background-color: rgba(68, 138, 255, 0.08);
+}
+
+.discover_container .assistant_banner span {
+  flex: 1;
+  opacity: 0.8;
 }
 
 .discover_container .header {

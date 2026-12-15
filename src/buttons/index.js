@@ -18,6 +18,7 @@ import manageMonitoring from "./bacnet/monitoring";
 import indicatorDetails from "./bacnet/indicatorDetails";
 import organBacnetMonitor from "./bacnet/organBacnetMonitor";
 import createSubNetworkBtn from "./bacnet/createSubNetwork";
+import integrationAssistantBtn from "./bacnet/integrationAssistant";
 
 export {
    discoverNetworkBtn,
@@ -37,5 +38,6 @@ export {
    generateTreeFromProfileBtn,
    manageMonitoring,
    indicatorDetails,
-   organBacnetMonitor
+   organBacnetMonitor,
+   integrationAssistantBtn
 }

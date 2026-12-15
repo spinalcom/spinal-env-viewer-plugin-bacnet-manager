@@ -5,6 +5,7 @@ import DiscoverNetworkPanel from "./discoverNetworkPanel.vue";
 import ManageDevicesPanel from "./manageDevicesPanel.vue";
 import MonitorConnectorPanel from "./monitorConnectorPanel.vue";
 import IndicatorDetailsPanel from "./indicator_details.vue";
+import BacnetAssistantPanel from "./bacnetAssistant/BacnetAssistantPanel.vue";
 
 const panels = [
    {
@@ -44,6 +45,20 @@ const panels = [
          minWidth: '620px',
          height: "670px",
          left: "400px",
+      },
+   },
+   {
+      name: "bacnetAssistantPanel",
+      vueMountComponent: Vue.extend(BacnetAssistantPanel),
+      panel: {
+         title: "Assistant d'intégration BACnet",
+         closeBehaviour: "hide",
+      },
+      style: {
+         minWidth: "980px",
+         width: "1180px",
+         height: "760px",
+         left: "260px",
       },
    },
    {

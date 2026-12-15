@@ -36,6 +36,12 @@ with this file. If not, see
            @click="uploadFile">
         click to upload file
       </div>
+
+      <div class="button_div upload_div"
+           title="Récupérer les automates découverts dans l'assistant d'intégration BACnet"
+           @click="importFromAssistant">
+        import from assistant
+      </div>
     </div>
 
     <md-content class="content md-scrollbar">
@@ -55,6 +61,7 @@ with this file. If not, see
 <script>
 import InputDataTemplate from "./inputData.vue";
 import spinalExcelManager from "spinal-env-viewer-plugin-excel-manager-service";
+import { getToolkitConfig, getDevicesAsUnicastTargets } from "../../js/toolkitClient";
 
 export default {
   name: "UnicastTemplate",
@@ -71,6 +78,21 @@ export default {
     addRow() {
       const id = this.network.ips.length;
       this.network.ips = [...this.network.ips, { id: id, process: "unicast", address: "", deviceId: "" }];
+    },
+
+    async importFromAssistant() {
+      this.isLoading = true;
+      try {
+        // configuration enregistrée depuis le panneau « Assistant d'intégration BACnet »
+        const all = JSON.parse(localStorage.getItem("spinal-bacnet-toolkit") || "{}");
+        const config = Object.values(all).find((c) => c && c.url) || getToolkitConfig();
+        const ips = await getDevicesAsUnicastTargets(config, { onlyReachable: true });
+        if (ips.length) this.network.ips = ips;
+      } catch (error) {
+        console.error("[unicastTemplate] import from assistant failed", error);
+      } finally {
+        this.isLoading = false;
+      }
     },
 
     reset() {
