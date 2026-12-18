@@ -1,177 +1,252 @@
 <template>
-  <aside class="bxa-drawer">
+  <aside class="bxa-drawer" v-if="point">
     <div class="bxa-drawer-head">
       <div>
-        <b>{{ point ? point.name || drawer.key : drawer.key }}</b>
-        <span class="bxa-muted"> {{ point ? point.short + point.objectId.instance : "" }}</span>
-        <div class="bxa-muted bxa-small">{{ meta }}</div>
+        <b>{{ point.name || type.short + point.instance }}</b>
+        <span class="bxa-muted"> {{ type.short }}{{ point.instance }}</span>
+        <div class="bxa-muted bxa-small">{{ device ? `${device.name} #${device.deviceId}` : "" }}{{ point.group ? " · " + point.group : "" }}</div>
       </div>
       <md-button class="md-icon-button md-dense" @click="close"><md-icon>close</md-icon></md-button>
     </div>
 
     <div class="bxa-drawer-body">
-      <div class="bxa-big">{{ valueLabel }}</div>
-      <svg class="bxa-chart" viewBox="0 0 400 110" preserveAspectRatio="none">
-        <path v-if="chart.d" :d="chart.d" />
-        <text v-if="chart.d" x="4" y="12">{{ chart.max }}</text>
-        <text v-if="chart.d" x="4" y="106">{{ chart.min }}</text>
-        <text v-else x="10" y="58">{{ monitored ? "En attente de valeurs…" : "Supervisez ce point pour voir sa tendance" }}</text>
-      </svg>
+      <div class="bxa-big" :key="live.t" :class="{ 'bxa-flash': live.t }">{{ fmtPoint(point) }}</div>
+      <div class="bxa-small bxa-muted">{{ live.t ? "Mis à jour il y a " + ago(live.t) : "Valeur courante du graphe" }}</div>
 
-      <div class="bxa-card" v-if="canWrite">
+      <div class="bxa-chart-wrap">
+        <svg class="bxa-chart" viewBox="0 0 400 110" preserveAspectRatio="none" @mousemove="hoverAt" @mouseleave="hover = null">
+          <line class="bxa-grid" x1="0" x2="400" y1="55" y2="55" />
+          <path v-if="chart.d" :d="chart.d" />
+          <line v-if="hover" class="bxa-cursor" :x1="hover.x" :x2="hover.x" y1="0" y2="110" />
+        </svg>
+        <template v-if="chart.d">
+          <span class="bxa-axis top">{{ chart.hiLabel }}</span>
+          <span class="bxa-axis bottom">{{ chart.loLabel }}</span>
+          <span class="bxa-tip" v-if="hover" :style="{ left: Math.min(78, Math.max(0, hover.pct - 11)) + '%' }">{{ hover.label }}</span>
+        </template>
+        <span class="bxa-chart-empty" v-else>{{ historyLoading ? "Lecture de l'historique…" : "Aucune valeur enregistrée sur 24 h" }}</span>
+      </div>
+      <div class="bxa-axis-x" v-if="chart.d"><span>{{ fmtClock(chart.t0) }}</span><span>maintenant</span></div>
+      <div class="bxa-small bxa-muted">
+        <template v-if="historyError">Historique illisible : {{ historyError }}</template>
+        <template v-else-if="!historyLoading && stored.length">
+          Historique du Hub, 24 h : {{ stored.length }} valeur(s), dernière enregistrée {{ fmtTime(stored[stored.length - 1].t) }}.
+          <span v-if="chart.flat"> Valeur constante sur la période.</span>
+        </template>
+        <template v-else-if="!historyLoading">Aucune valeur enregistrée : vérifiez que le point est supervisé (profil) et que l'historique de l'automate n'est pas « Ne pas enregistrer » (onglet Supervision).</template>
+        <button class="bxa-link" :disabled="historyLoading" @click="loadStored">actualiser</button>
+      </div>
+      <md-button class="md-dense md-raised bxa-mt" @click="store.openChart(state.drawer)"><md-icon>show_chart</md-icon> Ouvrir l'historique complet</md-button>
+
+      <div class="bxa-card" v-if="type.cmd">
         <h4>Piloter</h4>
         <div class="bxa-row">
-          <select v-if="kind === 'binary'" class="bxa-inline" v-model="value">
-            <option value="1">{{ (point && point.activeText) || "Actif" }}</option>
-            <option value="0">{{ (point && point.inactiveText) || "Inactif" }}</option>
+          <select v-if="type.kind === 'binary'" class="bxa-inline" v-model="value">
+            <option value="1">1 – Actif</option>
+            <option value="0">0 – Inactif</option>
           </select>
-          <select v-else-if="kind === 'multistate' && point && point.stateText && point.stateText.length" class="bxa-inline" v-model="value">
-            <option v-for="(s, i) in point.stateText" :key="i" :value="String(i + 1)">{{ i + 1 }} – {{ s }}</option>
-          </select>
-          <input v-else class="bxa-input bxa-inline" style="width: 120px" type="number" step="any" v-model="value" placeholder="valeur" />
-          <select class="bxa-inline" v-model.number="priority" title="Priorité d'écriture">
+          <input v-else class="bxa-input bxa-inline" style="width: 130px" type="number" :step="type.kind === 'multistate' ? 1 : 'any'" :min="type.kind === 'multistate' ? 1 : undefined"
+            v-model="value" placeholder="valeur" @keyup.enter="send" />
+          <span class="bxa-muted" v-if="point.unit">{{ unit }}</span>
+          <select class="bxa-inline" v-model.number="priority" title="Priorité d'écriture BACnet">
             <option v-for="p in PRIORITIES" :key="p" :value="p">P{{ p }}{{ PRIO_LABELS[p] ? " – " + PRIO_LABELS[p] : "" }}</option>
           </select>
         </div>
+        <p class="bxa-small bxa-warn-text" v-if="outOfRange">Hors plage déclarée ({{ point.min }} … {{ point.max }})</p>
         <div class="bxa-row bxa-mt">
-          <md-button class="md-raised md-primary md-dense" :disabled="value === '' || sending" @click="send(value)"><md-icon>send</md-icon> Envoyer</md-button>
-          <md-button class="md-dense" :disabled="sending" @click="send(null)"><md-icon>undo</md-icon> Relâcher</md-button>
+          <md-button class="md-raised md-primary md-dense" :disabled="!valid || sending" @click="send">
+            <md-icon>send</md-icon> {{ sending ? "Envoi…" : "Écrire" }}
+          </md-button>
+          <span class="bxa-small bxa-muted">via l'organ — la valeur relue apparaît ci-dessus</span>
         </div>
-        <p class="bxa-small" v-if="result">
-          <span class="bxa-tag" :class="result.ok ? 'ok' : 'crit'">{{ result.ok ? "OK" : "échec" }}</span>
-          <template v-if="result.ok">{{ result.tag }} en {{ result.durationMs }} ms<span v-if="result.readBack !== undefined"> — relu : <b>{{ result.readBack }}</b></span></template>
-          <template v-else>{{ result.error }}</template>
-          <span class="bxa-tag warn" v-if="result.maskedBy">masqué par la priorité {{ result.maskedBy }}</span>
-        </p>
+      </div>
+      <p class="bxa-small bxa-muted" v-else>Objet non commandable ({{ type.label }}) : lecture seule.</p>
 
-        <h4 class="bxa-mt">Priority_Array</h4>
-        <div class="bxa-prio" v-if="priorityArray">
-          <div v-for="(v, i) in priorityArray" :key="i" :class="{ active: v !== null, win: i === winner }" :title="PRIO_LABELS[i + 1] || ''">
-            P{{ i + 1 }}<b>{{ v === null ? "—" : v === true ? "1" : v === false ? "0" : v }}</b>
-          </div>
+      <div class="bxa-card bxa-mt" v-if="history.length">
+        <h4>Commandes de la session</h4>
+        <div v-for="(w, i) in history" :key="i" class="bxa-small bxa-write">
+          <span class="bxa-muted">{{ new Date(w.t).toLocaleTimeString("fr-FR") }}</span>
+          <b>{{ w.value }}</b> <span class="bxa-muted">P{{ w.priority }}</span>
+          <span class="bxa-tag" :class="RESULT[w.result][0]">{{ RESULT[w.result][1] }}</span>
+          <span class="bxa-muted" v-if="w.error">{{ w.error }}</span>
         </div>
-        <p class="bxa-muted" v-else>Non commandable (pas de Priority_Array).</p>
       </div>
 
-      <details class="bxa-mt" @toggle="loadProps">
-        <summary class="bxa-muted">Toutes les propriétés</summary>
-        <table class="bxa-table">
-          <tbody>
-            <tr v-for="row in props" :key="row[0]"><td class="bxa-muted">{{ row[0] }}</td><td>{{ row[1] }}</td></tr>
-          </tbody>
-        </table>
-      </details>
+      <table class="bxa-table bxa-mt bxa-props">
+        <tbody>
+          <tr><td class="bxa-muted">Type</td><td>{{ type.label }} ({{ point.typeId }})</td></tr>
+          <tr><td class="bxa-muted">Instance</td><td>{{ point.instance }}</td></tr>
+          <tr v-if="point.unit"><td class="bxa-muted">Unité</td><td>{{ point.unit }}</td></tr>
+          <tr v-if="hasRange"><td class="bxa-muted">Plage</td><td>{{ point.min }} … {{ point.max }}</td></tr>
+          <tr v-if="point.description"><td class="bxa-muted">Description</td><td>{{ point.description }}</td></tr>
+          <tr v-if="device"><td class="bxa-muted">Automate</td><td>{{ device.address }} — réseau {{ device.networkName }}</td></tr>
+          <tr><td class="bxa-muted">Nœud</td><td class="bxa-small">{{ point.id }}</td></tr>
+        </tbody>
+      </table>
     </div>
   </aside>
 </template>
 
 <script>
-import { fmtValue } from "./store";
+import { fmtPoint, ago, objectType, unitShort } from "./store";
 
 const PRIO_LABELS = { 1: "Sécurité vie", 2: "Sécurité auto", 5: "Process critique", 8: "Manuel opérateur", 16: "Défaut" };
+const RESULT = { pending: ["info", "en cours"], success: ["ok", "OK"], error: ["crit", "échec"] };
 
 export default {
   name: "PointDrawer",
   props: { store: { type: Object, required: true } },
   data() {
     this.PRIO_LABELS = PRIO_LABELS;
+    this.RESULT = RESULT;
     this.PRIORITIES = Array.from({ length: 16 }, (_, i) => i + 1).filter((p) => p !== 6); // 6 = Minimum On/Off, réservée
-    return { state: this.store.state, value: "", priority: 8, sending: false, result: null, priorityArray: null, props: [] };
+    return { state: this.store.state, value: "", priority: 8, sending: false, stored: [], historyLoading: false, historyError: "", hover: null };
   },
   computed: {
-    drawer() {
-      return this.state.drawer;
-    },
     point() {
-      return (this.state.points[this.drawer.deviceKey] || []).find((p) => p.key === this.drawer.key);
+      return this.store.point(this.state.drawer);
     },
-    monitored() {
-      return this.state.monitor.find((m) => m.id === `${this.drawer.deviceKey}|${this.drawer.key}`);
+    device() {
+      return this.store.deviceOfPoint(this.state.drawer);
     },
     type() {
-      return Number(this.drawer.key.split(":")[0]);
+      return objectType(this.point.typeId);
     },
-    kind() {
-      if (this.point) return this.point.kind;
-      return [3, 4, 5].includes(this.type) ? "binary" : [13, 14, 19].includes(this.type) ? "multistate" : "analog";
+    unit() {
+      return unitShort(this.point.unit);
     },
-    canWrite() {
-      if (this.state.status && this.state.status.readOnly) return false;
-      return this.point ? this.point.commandable || [2, 5, 19].includes(this.type) : true;
+    live() {
+      return this.state.live[this.state.drawer] || { t: 0, history: [] };
     },
-    valueLabel() {
-      const m = this.monitored;
-      const p = this.point;
-      return fmtValue(m && m.value !== undefined ? m.value : p && p.presentValue, (m && m.units) || (p && p.units));
+    history() {
+      return this.state.writes.filter((w) => w.pointId === this.state.drawer);
     },
-    meta() {
-      const d = this.store.device(this.drawer.deviceKey);
-      const p = this.point;
-      return [d ? `${d.name} #${d.deviceId}` : "", p && p.description, p && p.minValue !== undefined ? `plage ${p.minValue} … ${p.maxValue}` : ""].filter(Boolean).join(" · ");
+    hasRange() {
+      return this.point.min !== undefined && this.point.min !== "" && this.point.max !== undefined && this.point.max !== "";
     },
-    winner() {
-      return this.priorityArray ? this.priorityArray.findIndex((v) => v !== null) : -1;
+    valid() {
+      if (this.value === "" || this.value === null) return false;
+      const n = Number(this.value);
+      if (!Number.isFinite(n)) return false;
+      return this.type.kind !== "multistate" || (Number.isInteger(n) && n >= 1);
     },
+    outOfRange() {
+      if (!this.hasRange || !this.valid || this.type.kind !== "analog") return false;
+      const n = Number(this.value);
+      return n < Number(this.point.min) || n > Number(this.point.max);
+    },
+    /** historique du Hub, complété par les valeurs reçues depuis (session) */
+    series() {
+      const last = this.stored.length ? this.stored[this.stored.length - 1].t : 0;
+      return this.stored.concat(this.live.history.filter((x) => x.t > last));
+    },
+    /**
+     * Courbe en paliers (une valeur BACnet reste valable jusqu'à la suivante), du premier point jusqu'à maintenant.
+     * Valeur constante : ligne au milieu, bornes ±1 (ou ±10 %) pour qu'elle reste visible.
+     */
     chart() {
-      const hist = ((this.monitored && this.monitored.history) || []).filter((x) => typeof x.v === "number" || typeof x.v === "boolean");
-      if (hist.length < 2) return { d: "" };
+      const hist = this.series.filter((x) => x.v !== "" && x.v !== null && x.v !== undefined && Number.isFinite(+x.v));
+      if (!hist.length) return { d: "" };
       const vs = hist.map((x) => +x.v);
-      const ts = hist.map((x) => x.t);
-      const min = Math.min(...vs);
-      const max = Math.max(...vs);
-      const r = max - min || 1;
-      const t0 = ts[0];
-      const tr = ts[ts.length - 1] - t0 || 1;
-      const d = hist.map((x, i) => `${i ? "L" : "M"}${(4 + ((x.t - t0) / tr) * 392).toFixed(1)},${(104 - ((+x.v - min) / r) * 96).toFixed(1)}`).join("");
-      return { d, min: Math.round(min * 100) / 100, max: Math.round(max * 100) / 100 };
+      let lo = Math.min(...vs);
+      let hi = Math.max(...vs);
+      const flat = hi === lo;
+      if (flat) {
+        const pad = Math.abs(lo) > 10 ? Math.abs(lo) * 0.1 : 1;
+        lo -= pad;
+        hi += pad;
+      } else {
+        const pad = (hi - lo) * 0.08;
+        lo -= pad;
+        hi += pad;
+      }
+      const t0 = hist[0].t;
+      const t1 = Math.max(Date.now(), hist[hist.length - 1].t);
+      const span = t1 - t0 || 1;
+      const X = (t) => ((t - t0) / span) * 400;
+      const Y = (v) => 104 - ((v - lo) / (hi - lo)) * 98;
+      let d = `M${X(hist[0].t).toFixed(1)},${Y(+hist[0].v).toFixed(1)}`;
+      for (let i = 1; i < hist.length; i++) d += `H${X(hist[i].t).toFixed(1)}V${Y(+hist[i].v).toFixed(1)}`;
+      d += "H400";
+      const round = (v) => Math.round(v * 100) / 100;
+      const vmin = Math.min(...vs);
+      const vmax = Math.max(...vs);
+      return {
+        d,
+        flat,
+        t0,
+        t1,
+        points: hist,
+        hiLabel: fmtPoint(this.point, round(vmax)),
+        loLabel: flat ? "" : fmtPoint(this.point, round(vmin)),
+      };
     },
   },
   watch: {
-    drawer: { immediate: true, handler: "reset" },
+    "state.drawer": {
+      immediate: true,
+      handler() {
+        if (!this.point) return;
+        this.loadStored();
+        const v = Number(this.point.value);
+        if (this.type.kind === "binary") this.value = v ? "1" : "0";
+        else this.value = Number.isFinite(v) && String(this.point.value) !== "" ? String(v) : "";
+      },
+    },
   },
   methods: {
-    reset() {
-      this.result = null;
-      this.props = [];
-      this.priorityArray = null;
-      this.value = this.kind === "binary" ? "1" : this.kind === "multistate" ? "1" : "";
-      this.loadPriorityArray();
+    fmtPoint,
+    ago,
+    fmtClock(t) {
+      const d = new Date(t);
+      const today = new Date().toDateString() === d.toDateString();
+      return (today ? "" : d.toLocaleDateString("fr-FR", { day: "2-digit", month: "2-digit" }) + " ") + d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
+    },
+    /** valeur et heure sous le curseur (valeur en vigueur à cet instant) */
+    hoverAt(event) {
+      const c = this.chart;
+      if (!c.d) return;
+      const box = event.currentTarget.getBoundingClientRect();
+      const pct = Math.min(100, Math.max(0, ((event.clientX - box.left) / box.width) * 100));
+      const t = c.t0 + (pct / 100) * (c.t1 - c.t0);
+      let p = c.points[0];
+      for (const x of c.points) {
+        if (x.t > t) break;
+        p = x;
+      }
+      this.hover = { pct, x: (pct / 100) * 400, label: `${new Date(p.t).toLocaleTimeString("fr-FR")} · ${fmtPoint(this.point, +p.v)}` };
+    },
+    fmtTime(t) {
+      const d = new Date(t);
+      const today = new Date().toDateString() === d.toDateString();
+      return (today ? "à " : "le " + d.toLocaleDateString("fr-FR") + " à ") + d.toLocaleTimeString("fr-FR");
+    },
+    async loadStored() {
+      const id = this.state.drawer;
+      this.historyLoading = true;
+      this.historyError = "";
+      try {
+        const data = await this.store.loadHistory(id, 24);
+        if (this.state.drawer === id) this.stored = data;
+      } catch (e) {
+        console.error(e);
+        if (this.state.drawer === id) Object.assign(this, { stored: [], historyError: e.message || String(e) });
+      } finally {
+        if (this.state.drawer === id) this.historyLoading = false;
+      }
     },
     close() {
       this.state.drawer = null;
     },
-    path(suffix = "") {
-      return `/api/devices/${encodeURIComponent(this.drawer.deviceKey)}/objects/${this.drawer.key}${suffix}`;
-    },
-    async loadPriorityArray() {
-      try {
-        this.priorityArray = await this.store.api("GET", this.path("/priority-array"));
-      } catch (e) {
-        this.priorityArray = null;
-      }
-    },
-    async send(value) {
-      const store = this.store;
+    async send() {
+      if (!this.valid || this.sending) return;
+      const label = `${this.point.name || this.type.short + this.point.instance} ← ${this.value} (P${this.priority})`;
+      if (!confirm(`Écrire sur l'automate ${this.device ? this.device.name : ""} ?\n\n${label}`)) return;
       this.sending = true;
-      await store.run(async () => {
-        const r = await store.api("POST", "/api/write", { deviceKey: this.drawer.deviceKey, objectId: this.drawer.key, value, priority: this.priority });
-        this.result = r;
-        if (r.ok && r.readBack !== undefined && this.point) this.point.presentValue = r.readBack;
-        if (r.priorityArray) this.priorityArray = r.priorityArray;
-        else await this.loadPriorityArray();
-      });
+      const entry = await this.store.run(() => this.store.write(this.state.drawer, Number(this.value), this.priority));
       this.sending = false;
-    },
-    async loadProps(e) {
-      if (!e.target.open || this.props.length) return;
-      await this.store.run(async () => {
-        const raw = await this.store.api("GET", this.path());
-        const ids = (this.state.status && this.state.status.enums && this.state.status.enums.PropertyId) || {};
-        const names = Object.fromEntries(Object.entries(ids).map(([k, v]) => [v, k.toLowerCase()]));
-        this.props = Object.entries(raw)
-          .map(([k, v]) => [names[k] || k, typeof v === "object" && v !== null ? JSON.stringify(v) : String(v)])
-          .sort((a, b) => a[0].localeCompare(b[0]));
-      });
+      if (entry && entry.result === "success") this.store.notify("Écriture acceptée par l'automate");
+      else if (entry) this.store.notify(`Écriture refusée : ${entry.error || "erreur"}`, true);
     },
   },
 };
@@ -185,14 +260,19 @@ export default {
 }
 .bxa-drawer-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--bxa-line); }
 .bxa-drawer-body { flex: 1; overflow: auto; padding: 12px; }
-.bxa-small { font-size: 12px; }
-.bxa-big { font-size: 30px; font-weight: 500; font-variant-numeric: tabular-nums; margin-bottom: 6px; }
-.bxa-chart { width: 100%; height: 110px; border: 1px solid var(--bxa-line); border-radius: 6px; margin-bottom: 10px; }
+.bxa-big { font-size: 30px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.bxa-chart-wrap { position: relative; margin: 8px 0 2px; }
+.bxa-chart { display: block; width: 100%; height: 110px; border: 1px solid var(--bxa-line); border-radius: 6px; cursor: crosshair; }
 .bxa-chart path { fill: none; stroke: var(--bxa-accent); stroke-width: 2; vector-effect: non-scaling-stroke; }
-.bxa-chart text { fill: var(--bxa-muted); font-size: 10px; }
-.bxa-prio { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; }
-.bxa-prio div { border: 1px solid var(--bxa-line); border-radius: 4px; padding: 3px; text-align: center; font-size: 10px; color: var(--bxa-muted); }
-.bxa-prio div b { display: block; color: #fff; font-size: 11px; }
-.bxa-prio div.active { border-color: var(--bxa-accent); }
-.bxa-prio div.win { border-color: var(--bxa-ok); outline: 1px solid var(--bxa-ok); }
+.bxa-chart .bxa-grid { stroke: var(--bxa-line); stroke-dasharray: 3 3; vector-effect: non-scaling-stroke; }
+.bxa-chart .bxa-cursor { stroke: var(--bxa-muted); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.bxa-axis { position: absolute; left: 6px; font-size: 10px; color: var(--bxa-muted); pointer-events: none; }
+.bxa-axis.top { top: 3px; }
+.bxa-axis.bottom { bottom: 3px; }
+.bxa-tip { position: absolute; top: -20px; padding: 1px 6px; border-radius: 4px; background: rgba(0, 0, 0, 0.75); color: #fff; font-size: 11px; white-space: nowrap; pointer-events: none; }
+.bxa-chart-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 12px; color: var(--bxa-muted); pointer-events: none; }
+.bxa-axis-x { display: flex; justify-content: space-between; font-size: 10px; color: var(--bxa-muted); margin-bottom: 6px; }
+.bxa-warn-text { color: var(--bxa-warn); }
+.bxa-write { display: flex; gap: 6px; align-items: center; padding: 2px 0; }
+.bxa-props td:first-child { width: 90px; }
 </style>

@@ -26,7 +26,7 @@ with this file. If not, see
   <div class="discover_container">
     <div class="assistant_banner">
       <md-icon>assignment_turned_in</md-icon>
-      <span>Découverte rapide, inventaire des points, supervision de test et rapport de commissioning :</span>
+      <span>Découverte, inventaire des points, supervision, pilotage et rapport de commissioning :</span>
       <md-button class="md-dense md-primary" @click="openAssistant">Assistant d'intégration</md-button>
     </div>
     <!-- <md-field>
@@ -175,28 +175,22 @@ export default {
     };
   },
   methods: {
-    async opened({ graph, context, organ, networkInfo, prefillIps }) {
+    async opened({ graph, context, organ, networkInfo }) {
       this.graph = graph;
       this.context = context;
       this.organ = organ;
+      this.networkInfo = networkInfo;
 
       if (networkInfo) this.network.name = networkInfo.name;
 
       if (typeof this.spinalDiscover !== "undefined") this.reInitDevice();
-
-      // automates validés dans l'assistant d'intégration : découverte unicast ciblée (adresse + deviceId)
-      if (Array.isArray(prefillIps) && prefillIps.length) {
-        this.network.discoveryMode = "unicast";
-        this.network.useBroadcast = false;
-        this.network.ips = prefillIps.map((ip, index) => ({ id: index, process: "unicast", address: ip.address, deviceId: ip.deviceId }));
-      }
     },
 
     closed() { },
 
     /** ouvre le panneau « Assistant d'intégration BACnet » sur le même organ */
     openAssistant() {
-      spinalPanelManagerService.openPanel("bacnetAssistantPanel", { graph: this.graph, context: this.context, organ: this.organ });
+      spinalPanelManagerService.openPanel("bacnetAssistantPanel", { graph: this.graph, context: this.context, organ: this.organ, networkInfo: this.networkInfo });
     },
 
     reInitDevice() {

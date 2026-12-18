@@ -5,6 +5,5 @@ Vue.use(VueMaterial);
 const Ctor = Vue.extend(Panel);
 const vm = new Ctor().$mount("#panel");
 window.__vm = vm;
-const url = new URLSearchParams(location.search).get("assistant");
-const organ = { getName: () => ({ get: () => "spinal-organ-bacnet" }), getElement: async () => ({ bacnetAssistant: { get: () => (url ? { url, tokenRequired: false } : {}) } }) };
-vm.opened({ graph: {}, context: {}, organ, networkInfo: null });
+// le Hub est simulé par mock-hub.js : l'organ et le contexte ne sont que des jetons
+vm.opened({ graph: {}, context: {}, organ: { id: "organ-1" }, networkInfo: null });

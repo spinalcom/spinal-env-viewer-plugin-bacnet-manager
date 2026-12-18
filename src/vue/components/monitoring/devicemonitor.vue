@@ -67,7 +67,7 @@ import {
   getTimeSeriesMode,
   TIME_SERIES_MODES,
   TIME_SERIES_OPTIONS,
-  TIME_SERIES_VALUES,
+  setListenerTimeSeries,
 } from "../../../js/timeSeriesModes";
 import {
   getMonitoringActionState,
@@ -158,14 +158,7 @@ export default {
     saveTimeSeriesMode() {
       if (!this.listenerModel || this.listenerModel === -1) return;
 
-      const value = TIME_SERIES_VALUES[this.timeSeriesMode];
-
-      if (this.listenerModel.saveTimeSeries) {
-        this.listenerModel.saveTimeSeries.set(value);
-        return;
-      }
-
-      this.listenerModel.add_attr({ saveTimeSeries: value });
+      setListenerTimeSeries(this.listenerModel, this.timeSeriesMode);
     },
 
     wait(ms) {

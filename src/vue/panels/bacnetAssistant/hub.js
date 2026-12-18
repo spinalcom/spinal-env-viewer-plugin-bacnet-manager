@@ -1,0 +1,646 @@
+/*
+ * Accès au Hub pour l'assistant d'intégration BACnet.
+ *
+ * Aucune connexion directe au réseau BACnet ni service HTTP annexe : tout passe par les
+ * modèles du Hub traités par l'organ (spinal-organ-bacnet) :
+ *   - SpinalDiscoverModel   : découverte broadcast / unicast et création des automates
+ *   - SpinalBacnetValueModel : lecture des objets d'un automate (création des endpoints)
+ *   - SpinalListenerModel    : supervision (profil, intervalle, séries temporelles)
+ *   - SpinalPilotModel       : écriture d'une valeur (avec priorité)
+ *
+ * Ce module est la seule frontière avec le graphe : le store ne manipule que des objets simples.
+ * Le banc de prévisualisation (tools/panel-preview) le remplace par un mock.
+ */
+import { SpinalGraphService } from "spinal-env-viewer-graph-service";
+import { SpinalDiscoverModel, SpinalBacnetValueModel, SpinalPilotModel, BACNET_VALUES_STATE } from "spinal-model-bacnet";
+import { SpinalBmsDevice, SpinalBmsNetwork, SpinalBmsEndpoint, SpinalBmsEndpointGroup } from "spinal-model-bmsnetwork";
+import { STATES as DISCOVER_STATES } from "spinal-connector-service";
+import utilities from "../../../js/utilities";
+import { writeProfile, linkProfile, linkedProfile, autoIntervalsOf, updateProfileIntervals as writeIntervals, readPointSupervision, setPointSupervision as writePointSupervision, savePointSettings, listProfiles as listProfileNodes } from "./profileWriter";
+import { categoryOfItemType } from "./profilePlan";
+import { isListenerMonitored } from "../../../js/monitoringActionState";
+import { getTimeSeriesMode, setListenerTimeSeries } from "../../../js/timeSeriesModes";
+import { SpinalServiceTimeseries } from "spinal-model-timeseries";
+import { spinalPanelManagerService } from "spinal-env-viewer-panel-manager-service";
+
+export { DISCOVER_STATES };
+
+const CONTROL_POINTS_RELATION = "hasControlPoints";
+const NETWORK_TYPE = "GTBNetwork"; // cf. js/constants.js (non importé : il charge bacstack)
+const PILOT_TIMEOUT_MS = 30000;
+
+/* Les SpinalNode ne doivent jamais entrer dans l'état réactif de Vue (graphes cycliques, très lourds) :
+   on les garde ici, indexés par id de nœud. */
+const nodes = new Map();
+const elements = new Map(); // endpoint id -> SpinalBmsEndpoint
+
+function keep(node) {
+	if (!node) return node;
+	const id = node.getId().get();
+	nodes.set(id, node);
+	SpinalGraphService._addNode(node);
+	return id;
+}
+
+export function getNode(id) {
+	return nodes.get(id) || SpinalGraphService.getRealNode(id);
+}
+
+const val = (m) => (m && typeof m.get === "function" ? m.get() : m);
+
+function inContext(node, context) {
+	try {
+		if (!context) return true;
+		if (typeof node.belongsToContext === "function") return node.belongsToContext(context);
+		const ids = node.contextIds;
+		const contextId = context.getId().get();
+		if (!ids) return true;
+		return typeof ids.has === "function" ? ids.has(contextId) : !!ids[contextId];
+	} catch (e) {
+		return true;
+	}
+}
+
+/* ------------------------------------------------------------------ organ */
+
+export async function readOrgan(organ) {
+	const info = { id: "", name: "", type: "", attributes: [], canRestart: false, features: [] };
+	if (!organ) return info;
+	info.id = organ.getId().get();
+	info.name = organ.getName().get();
+	info.type = organ.getType().get();
+	keep(organ);
+	try {
+		const model = await organ.getElement(true);
+		if (model) {
+			info.canRestart = !!model.restart;
+			info.features = organFeatures(model);
+			for (const key of model._attribute_names || []) {
+				const v = val(model[key]);
+				if (v === null || ["string", "number", "boolean"].includes(typeof v)) info.attributes.push({ key, value: v });
+			}
+		}
+	} catch (e) {
+		/* modèle de l'organ non chargé : on garde le nom et le type */
+	}
+	return info;
+}
+
+export async function restartOrgan(organId) {
+	const model = await getNode(organId).getElement(true);
+	if (!model || !model.restart) throw new Error("Cet organ ne propose pas de redémarrage à distance");
+	model.restart.set(true);
+}
+
+/* ------------------------------------------------------- réseaux / automates */
+
+export async function loadNetworks(organ, context) {
+	const children = await organ.getChildren([SpinalBmsNetwork.relationName]);
+	return children
+		.filter((n) => n && inContext(n, context))
+		.map((n) => ({ id: keep(n), name: n.getName().get() }))
+		.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export async function loadDevices(network) {
+	const node = getNode(network.id);
+	const children = await node.getChildren([SpinalBmsDevice.relationName]);
+	return children.filter(Boolean).map((d) => {
+		const info = d.info.get();
+		return {
+			id: keep(d),
+			networkId: network.id,
+			networkName: network.name,
+			name: info.name || "",
+			deviceId: info.deviceId !== undefined ? Number(info.deviceId) : Number(info.idNetwork),
+			address: info.address || "",
+			sadr: info.SADR && typeof info.SADR === "object" ? info.SADR : null,
+			vendorId: info.vendorId,
+			description: info.description || "",
+		};
+	});
+}
+
+/* ------------------------------------------------------------- endpoints */
+
+function pointFrom(endpoint, element, group) {
+	const info = endpoint.info.get();
+	const id = keep(endpoint);
+	if (element) elements.set(id, element);
+	return {
+		id,
+		group: group ? group.getName().get() : "",
+		name: info.name || "",
+		instance: info.idNetwork !== undefined ? info.idNetwork : info.id,
+		typeId: info.typeId !== undefined && info.typeId !== "" ? Number(info.typeId) : null,
+		unit: val(element && element.unit) || info.unit || "",
+		value: element ? val(element.currentValue) : info.currentValue,
+		description: info.description || "",
+		min: info.min_pres_value,
+		max: info.max_pres_value,
+	};
+}
+
+/** Endpoints BACnet d'un automate (groupes d'objets), hors points de contrôle de communication */
+export async function loadPoints(deviceId, onProgress) {
+	const device = getNode(deviceId);
+	const groups = await device.getChildren([SpinalBmsEndpointGroup.relationName]);
+	const tasks = [];
+	for (const group of groups.filter(Boolean)) {
+		const endpoints = await group.getChildren([SpinalBmsEndpoint.relationName]);
+		for (const ep of endpoints.filter(Boolean)) tasks.push(async () => pointFrom(ep, await ep.getElement(true), group));
+	}
+	const direct = await device.getChildren([SpinalBmsEndpoint.relationName]);
+	for (const ep of direct.filter(Boolean)) tasks.push(async () => pointFrom(ep, await ep.getElement(true), null));
+	// par lots, en rendant la main au navigateur entre deux lots : la page reste réactive et la progression s'affiche
+	const result = [];
+	if (onProgress) onProgress(0, tasks.length);
+	for (let i = 0; i < tasks.length; i += POINT_BATCH) {
+		result.push(...(await Promise.all(tasks.slice(i, i + POINT_BATCH).map((t) => t()))));
+		if (onProgress) onProgress(result.length, tasks.length);
+		await yieldToBrowser();
+	}
+	return result;
+}
+
+const POINT_BATCH = 100;
+function yieldToBrowser() {
+	return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+/**
+ * Nombre d'objets (endpoints) de l'automate dans le graphe, sans charger les endpoints :
+ * 0 = automate jamais lu (« non chargé »).
+ */
+export async function countPoints(deviceId) {
+	const device = getNode(deviceId);
+	if (!device) return 0;
+	const groups = await device.getChildren([SpinalBmsEndpointGroup.relationName]);
+	let count = 0;
+	for (const group of groups.filter(Boolean)) count += typeof group.getNbChildren === "function" ? group.getNbChildren() : (await group.getChildren([SpinalBmsEndpoint.relationName])).length;
+	if (!count) count = (await device.getChildren([SpinalBmsEndpoint.relationName])).length;
+	return count;
+}
+
+const CHART_PANEL = "endpoint_chart_viewer"; // spinal-env-viewer-plugin-endpoint_chart_viewer
+
+/** Ouvre l'historique d'un point dans le panneau « Endpoint Chart viewer » (s'il est installé) */
+export function openChartViewer(pointId) {
+	const node = getNode(pointId);
+	if (!node) throw new Error("Point introuvable dans le graphe");
+	keep(node);
+	spinalPanelManagerService.openPanel(CHART_PANEL, { selectedNode: SpinalGraphService.getInfo(pointId) });
+}
+
+let timeSeriesService = null;
+
+/**
+ * Historique enregistré dans le Hub pour un point (séries temporelles écrites par l'organ) :
+ * [{ t, v }] sur les `hours` dernières heures, plus la dernière valeur d'avant (début de la courbe).
+ */
+export async function loadHistory(pointId, hours = 24) {
+	if (!getNode(pointId)) return [];
+	if (!timeSeriesService) timeSeriesService = new SpinalServiceTimeseries();
+	const data = await timeSeriesService.getData(pointId, timeSeriesService.getDateFromLastHours(hours), true);
+	return (data || []).map((d) => ({ t: Number(d.date), v: d.value }));
+}
+
+/** Suit la valeur courante d'un endpoint ; renvoie la fonction de désabonnement */
+export function watchPoint(pointId, callback) {
+	const element = elements.get(pointId);
+	if (!element || !element.currentValue) return () => undefined;
+	const process = element.currentValue.bind(() => callback(element.currentValue.get()), false);
+	return () => element.currentValue.unbind(process);
+}
+
+/** Indicateurs de communication publiés par l'organ (points de contrôle « status ») */
+export async function loadCommunication(deviceId) {
+	const device = getNode(deviceId);
+	const controlPoints = await device.getChildren([CONTROL_POINTS_RELATION]);
+	const result = {};
+	for (const cp of controlPoints.filter(Boolean)) {
+		const cpName = cp.getName().get().toLowerCase();
+		const kind = cpName.includes("ping") ? "ping" : "bacnet";
+		const endpoints = await cp.getChildren([SpinalBmsEndpoint.relationName]);
+		for (const ep of endpoints.filter(Boolean)) {
+			const name = ep.getName().get().toLowerCase();
+			const element = await ep.getElement(true);
+			const value = val(element && element.currentValue);
+			const k = name.includes("ping") ? "ping" : kind;
+			if (name.includes("status")) result[k + "Status"] = value;
+			else if (name.includes("response time")) result[k + "ResponseTime"] = value;
+			else if (name.includes("failed points")) result.failedPoints = value;
+			else if (name.includes("successful points")) result.successfulPoints = value;
+			else if (name.includes("last")) result[k + "Last"] = value;
+		}
+	}
+	return result;
+}
+
+/* -------------------------------------------------------------- découverte */
+
+/**
+ * Lance une découverte. onState(state, model) est appelé à chaque changement d'état.
+ * Renvoie un objet de contrôle { getDevices, create, cancel, dispose }.
+ */
+export async function startDiscovery({ graph, context, organ }, network, onState) {
+	const model = new SpinalDiscoverModel(graph, context, organ, Object.assign({ type: NETWORK_TYPE }, network));
+	await model.addToGraph();
+	const process = model.state.bind(() => onState(model.state.get()));
+	model.setDiscoveringState();
+
+	let disposed = false;
+	return {
+		getDevices: () => model.getTreeDiscovered(),
+		async create(devices) {
+			await model.setTreeToCreate(devices);
+			model.setCreatingState();
+		},
+		cancel() {
+			model.changeState(DISCOVER_STATES.cancelled);
+		},
+		async dispose() {
+			if (disposed) return;
+			disposed = true;
+			try {
+				model.state.unbind(process);
+				await model.removeFromGraph();
+			} catch (e) {
+				/* déjà retiré par l'organ */
+			}
+		},
+	};
+}
+
+/* ---------------------------------------------- lecture des objets (inventaire) */
+
+/** Demande à l'organ de lire les objets BACnet d'un automate. Résout true si succès. */
+const READ_STAGE_LABELS = {
+	queued: "a mis la demande en file d'attente",
+	revision: "compare la révision de l'automate",
+	objectList: "lit la liste des objets",
+	objectDetail: "lit le détail des objets",
+	graph: "crée les points dans le graphe",
+	profile: "met à jour le profil de l'automate",
+	retry: "relancera la lecture en fin de file (2e tentative, élément par élément)",
+};
+const SKIP_LABELS = {
+	hasPoints: "ignoré : déjà des points",
+	unchanged: "inchangé depuis la dernière lecture",
+	noRevision: "ignoré : points existants (révision non disponible)",
+};
+/** organ sans battement de cœur (ancienne version) : délais sans changement de la demande */
+const READ_STALL_WAIT_MS = 3 * 60 * 1000; // demande jamais prise en charge (organ arrêté ?)
+const READ_STALL_RUNNING_MS = 5 * 60 * 1000; // lecture commencée puis plus aucun signe de vie
+const READ_MAX_MS = 45 * 60 * 1000;
+/** organ récent : battement de cœur toutes les 30 s sur les demandes en file ou en cours */
+const READ_STALL_HEARTBEAT_MS = 150 * 1000;
+
+/** modes de lecture compris par les organs récents (attribut `mode` de la demande) */
+export const READ_MODES = {
+	changed: "Nouveaux et modifiés",
+	missing: "Sans points uniquement",
+	force: "Tous (forcer)",
+};
+
+/** Fonctionnalités annoncées par l'organ (attribut `bacnetFeatures`), ex. "objectReadQueue,readModes". */
+function organFeatures(model) {
+	const raw = model && model.bacnetFeatures ? model.bacnetFeatures.get() : "";
+	return String(raw || "")
+		.split(",")
+		.map((f) => f.trim())
+		.filter(Boolean);
+}
+
+/**
+ * Dépose une demande « lire les objets » pour un automate (SpinalBacnetValueModel).
+ * `mode` n'est lu que par les organs récents ; les anciens relisent toujours.
+ */
+export async function submitObjectRead({ graph, context, organ }, device, sensorTypes, mode = "force") {
+	const network = getNode(device.networkId);
+	const model = new SpinalBacnetValueModel(graph, context, organ, network, getNode(device.id), sensorTypes);
+	if (mode && mode !== "force") model.add_attr({ mode });
+	await model.addToGraph();
+	return model;
+}
+
+/**
+ * Suit une demande jusqu'à sa fin. Résout { ok, skipped, reason } — jamais d'attente infinie :
+ *  - organ récent : abandon si plus aucun battement de cœur pendant READ_STALL_HEARTBEAT_MS
+ *    (une longue file d'attente n'est donc pas prise pour une panne) ;
+ *  - ancien organ : abandon si la demande n'évolue plus (3 min en attente, 5 min en cours, 45 min au total).
+ * La demande est retirée du graphe à la fin (l'organ le fait aussi, en filet de sécurité).
+ */
+export function trackObjectRead(model, onProgress) {
+	return new Promise((resolve) => {
+		let lastSignature = "";
+		let lastChangeAt = Date.now();
+		const startedAt = Date.now();
+		let finished = false;
+		let binding = null;
+		let watchdog = null;
+
+		const finish = (result) => {
+			if (finished) return;
+			finished = true;
+			clearInterval(watchdog);
+			if (binding) model.unbind(binding);
+			model.removeFromGraph().catch(() => undefined);
+			resolve(Object.assign({ ok: false, skipped: false, reason: "" }, result));
+		};
+
+		const onChange = () => {
+			const state = model.state.get();
+			const stage = model.stage ? model.stage.get() : "";
+			const progress = model.progress ? model.progress.get() : -1;
+			const heartbeat = model.heartbeat ? model.heartbeat.get() : 0;
+			const signature = `${state}|${stage}|${progress}|${heartbeat}`;
+			if (signature !== lastSignature) {
+				lastSignature = signature;
+				lastChangeAt = Date.now();
+			}
+
+			if (state === BACNET_VALUES_STATE.success) {
+				if (stage === "skipped") {
+					const why = model.skipReason ? model.skipReason.get() : "";
+					return finish({ ok: true, skipped: true, reason: SKIP_LABELS[why] || "ignoré" });
+				}
+				return finish({ ok: true });
+			}
+			if (state === BACNET_VALUES_STATE.error) return finish({ reason: "l'organ n'a pas pu lire les objets de l'automate (voir ses journaux)" });
+			if (state === BACNET_VALUES_STATE.wait && !stage) return onProgress(-1, "n'a pas encore pris en charge la demande");
+
+			const label = READ_STAGE_LABELS[stage] || (state === BACNET_VALUES_STATE.progress ? READ_STAGE_LABELS.graph : READ_STAGE_LABELS.objectList);
+			const waiting = state === BACNET_VALUES_STATE.wait;
+			onProgress(!waiting && typeof progress === "number" && progress >= 0 ? progress : -1, label, waiting);
+		};
+
+		watchdog = setInterval(() => {
+			const idle = Date.now() - lastChangeAt;
+			if (model.heartbeat) {
+				if (idle > READ_STALL_HEARTBEAT_MS) finish({ reason: "l'organ ne donne plus de nouvelles : vérifiez qu'il est démarré" });
+				return;
+			}
+			const waiting = model.state.get() === BACNET_VALUES_STATE.wait;
+			if (waiting && idle > READ_STALL_WAIT_MS) finish({ reason: "l'organ n'a pas pris en charge la demande : est-il démarré ?" });
+			else if (!waiting && idle > READ_STALL_RUNNING_MS) finish({ reason: "l'organ ne donne plus de nouvelles de la lecture : vérifiez l'organ et le service BACnet" });
+			else if (Date.now() - startedAt > READ_MAX_MS) finish({ reason: "lecture trop longue, abandonnée" });
+		}, 5000);
+
+		// bind sur le modèle entier : capte aussi `stage`, `heartbeat`, `skipReason`, ajoutés par l'organ
+		binding = model.bind(onChange, false);
+		onChange();
+	});
+}
+
+/** Dépose puis suit une demande (un automate). */
+export async function readDeviceObjects(ctx, device, sensorTypes, onProgress, mode = "force") {
+	const model = await submitObjectRead(ctx, device, sensorTypes, mode);
+	return trackObjectRead(model, onProgress);
+}
+
+/**
+ * Demandes « lire les objets » encore en cours dans l'organ (déposées avant l'ouverture de l'assistant,
+ * ou par un autre poste) : [{ deviceId, model }], deviceId étant l'id du nœud automate.
+ */
+export async function listPendingReads(organNode) {
+	const organModel = await organNode.getElement(true);
+	if (!organModel || !organModel.allBacnetValues) return [];
+	const list = await organModel.allBacnetValues.getList();
+	const pending = [];
+	for (let i = 0; i < list.length; i++) {
+		const model = list[i];
+		const state = model.state ? model.state.get() : "";
+		if (state === BACNET_VALUES_STATE.success || state === BACNET_VALUES_STATE.error) continue;
+		try {
+			const node = await new Promise((resolve) => model.node.load(resolve));
+			if (!node) continue;
+			keep(node);
+			pending.push({ deviceId: node.getId().get(), model });
+		} catch (e) {
+			/* demande orpheline */
+		}
+	}
+	return pending;
+}
+
+/* ---------------------------------------------------------------- pilotage */
+
+/**
+ * Écrit une valeur via l'organ (SpinalPilotModel). Résout "success" ou "error" ;
+ * rejette si l'organ ne traite pas la demande dans le délai.
+ */
+export async function writePoint(organ, device, point, value, priority) {
+	const request = {
+		address: device.address,
+		SADR: device.sadr || undefined,
+		deviceId: device.deviceId,
+		objectId: { type: point.typeId, instance: point.instance },
+		value,
+		priority,
+	};
+	const pilot = new SpinalPilotModel(organ, [request]);
+	await pilot.addToGraph();
+	try {
+		await pilot.addToNode(getNode(point.id));
+	} catch (e) {
+		/* l'historique de pilotage sur l'endpoint est facultatif */
+	}
+
+	return new Promise((resolve, reject) => {
+		let process = null;
+		const timer = setTimeout(() => {
+			if (process !== null) pilot.state.unbind(process);
+			reject(new Error("Pas de réponse de l'organ (vérifiez qu'il est démarré)"));
+		}, PILOT_TIMEOUT_MS);
+		process = pilot.state.bind(() => {
+			const state = pilot.state.get();
+			if (state !== "success" && state !== "error") return;
+			clearTimeout(timer);
+			pilot.state.unbind(process);
+			resolve(state);
+		});
+	});
+}
+
+/* ------------------------------------------------------ profil automatique */
+
+export { listProfileNames } from "./profileWriter";
+
+/** Profil lié à l'automate : { name, auto, intervals } (intervals : null pour un profil fait à la main) */
+export async function linkedProfileInfo(deviceId) {
+	const profile = await linkedProfile(getNode(deviceId));
+	if (!profile) return { name: "", auto: false, intervals: null };
+	const intervals = autoIntervalsOf(profile);
+	return { name: profile.getName().get(), auto: !!intervals, intervals };
+}
+
+/**
+ * Supervision point par point de l'automate, d'après son profil lié :
+ * { profile: { name, auto, intervals, shared } | null, points: { `${typeId}_${instance}`: { interval, override, absent } } }
+ * (shared : nombre d'automates liés au même profil)
+ */
+export async function loadPointSupervision(deviceId, profileId) {
+	const linked = await linkedProfile(getNode(deviceId));
+	const profile = profileId ? getNode(profileId) : linked;
+	if (!profile) return { profile: null, points: {} };
+	const map = await readPointSupervision(profile);
+	return {
+		profile: Object.assign(await describeProfile(profile, deviceId), { linked: !!linked && linked.getId().get() === profile.getId().get() }),
+		points: Object.fromEntries(map),
+	};
+}
+
+/**
+ * { id, name, auto, intervals, shared, owner } — shared : nombre d'automates liés ;
+ * owner : id de l'automate que l'organ suit pour tenir à jour un profil automatique (« sourceDevice »)
+ */
+async function describeProfile(profile) {
+	const intervals = autoIntervalsOf(profile);
+	const users = await profile.getParents("hasBacnetProfile").catch(() => []);
+	return {
+		id: profile.getId().get(),
+		name: profile.getName().get(),
+		auto: !!intervals,
+		intervals,
+		shared: users.length,
+		owner: profile.info.sourceDevice ? profile.info.sourceDevice.get() : "",
+	};
+}
+
+/** Profils existants (choix d'un profil à lier) */
+export async function listProfiles() {
+	const list = [];
+	for (const profile of await listProfileNodes()) list.push(await describeProfile(profile));
+	return list.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * Enregistre le profil de l'éditeur et le lie à l'automate s'il ne l'est pas déjà.
+ * - profileId : profil existant à modifier (points ajoutés si absents, fréquences réglées) ;
+ * - sinon : création d'un profil `name` à partir de `plan` (voir profilePlan.js).
+ * Renvoie { profileId, created, linked (lié par cet enregistrement), added, changed, total }.
+ */
+export async function saveProfile({ context }, device, { profileId, name, plan, entries, intervals, onProgress } = {}) {
+	const deviceNode = getNode(device.id);
+	let profile;
+	let result;
+	if (profileId) {
+		profile = getNode(profileId);
+		if (!profile) throw new Error("profil introuvable dans le graphe");
+		result = Object.assign({ created: false }, await savePointSettings(profile, entries, { intervals, onProgress }));
+	} else {
+		profile = await writeProfile(name, plan, { source: device, sourceNodeId: device.id, intervals, onProgress });
+		result = { created: true, added: plan.total, changed: 0, total: plan.total };
+	}
+	const current = await linkedProfile(deviceNode);
+	const alreadyLinked = !!current && current.getId().get() === profile.getId().get();
+	if (!alreadyLinked) {
+		await linkProfile(context.getId().get(), deviceNode, profile);
+		profiles.delete(device.id);
+	}
+	return Object.assign(result, { profileId: profile.getId().get(), linked: !alreadyLinked });
+}
+
+/** Règle la supervision de points de l'automate (clés `${typeId}_${instance}`) : "family", "COV", 0 ou ms */
+export async function setPointSupervision(deviceId, keys, value) {
+	const profile = await linkedProfile(getNode(deviceId));
+	if (!profile) throw new Error("l'automate n'a pas de profil : générez-le avec le bouton « Profil »");
+	return writePointSupervision(profile, keys, value);
+}
+
+/** Change les intervalles du profil automatique lié à l'automate */
+export async function updateProfileIntervals(deviceId, intervals, onProgress) {
+	const profile = await linkedProfile(getNode(deviceId));
+	if (!profile || !autoIntervalsOf(profile)) throw new Error("l'automate n'a pas de profil automatique");
+	return writeIntervals(profile, intervals, categoryOfItemType, { onProgress });
+}
+
+/** Crée le profil (plan : voir profilePlan.js) et le lie à l'automate si `link` */
+export async function generateProfile({ context }, device, plan, { name, link = true, intervals, onProgress } = {}) {
+	const deviceNode = getNode(device.id);
+	const profile = await writeProfile(name, plan, { source: device, sourceNodeId: device.id, intervals, onProgress });
+	if (link) {
+		await linkProfile(context.getId().get(), deviceNode, profile);
+		profiles.delete(device.id);
+	}
+	return profile.getId().get();
+}
+
+/* -------------------------------------------------------------- supervision */
+
+const listeners = new Map(); // device id -> SpinalListenerModel | -1
+const profiles = new Map(); // device id -> profile node | undefined
+
+export async function readMonitoring(deviceId) {
+	const device = getNode(deviceId);
+	const [profile, listener] = await Promise.all([utilities.getProfilLinkedToDevice(device), utilities.getListenerModel(device)]);
+	profiles.set(deviceId, profile);
+	listeners.set(deviceId, listener);
+	return monitoringState(deviceId);
+}
+
+/** familles d'indicateurs réglables par automate et attribut correspondant de son listener (lu par l'organ) */
+export const INDICATOR_ATTRS = { bacnet: "communicationIndicators", ping: "pingIndicators" };
+
+function readIndicators(listener) {
+	const out = {};
+	for (const [kind, attr] of Object.entries(INDICATOR_ATTRS)) out[kind] = !!(listener && listener !== -1 && listener[attr] && listener[attr].get());
+	return out;
+}
+
+function monitoringState(deviceId) {
+	const profile = profiles.get(deviceId);
+	const listener = listeners.get(deviceId);
+	const hasListener = !!(listener && listener !== -1);
+	return {
+		profile: profile ? profile.getName().get() : "",
+		monitored: isListenerMonitored(listener),
+		timeSeries: hasListener && listener.saveTimeSeries ? getTimeSeriesMode(listener.saveTimeSeries.get()) : "none",
+		hasListener,
+		indicators: readIndicators(listener),
+	};
+}
+
+/**
+ * Active / désactive une famille d'indicateurs (« bacnet » : communication BACnet, « ping » : ping ICMP)
+ * pour un automate. Le réglage est porté par son modèle de supervision ; l'organ l'applique à chaud.
+ */
+export function setIndicator(device, kind, enabled) {
+	const attr = INDICATOR_ATTRS[kind];
+	if (!attr) throw new Error(`Indicateur inconnu : ${kind}`);
+	const listener = listeners.get(device.id);
+	if (!listener || listener === -1) throw new Error(`Démarrez d'abord la supervision de « ${device.name} » : ses indicateurs se règlent sur son modèle de supervision`);
+	if (listener[attr]) listener[attr].set(!!enabled);
+	else listener.add_attr({ [attr]: !!enabled });
+	return monitoringState(device.id);
+}
+
+function setTimeSeriesOn(listener, mode) {
+	setListenerTimeSeries(listener, mode);
+}
+
+export async function startMonitoring({ graph, context, organ }, device, timeSeries) {
+	const profile = profiles.get(device.id);
+	if (!profile) throw new Error(`« ${device.name} » n'a pas de profil de supervision lié`);
+	const deviceNode = getNode(device.id);
+	const network = getNode(device.networkId);
+	const listener = await utilities.createOrModifyListenerModel(graph, context, network, listeners.get(device.id), profile, organ, deviceNode);
+	if (!listener || listener === -1) throw new Error("Création du modèle de supervision impossible");
+	listeners.set(device.id, listener);
+	setTimeSeriesOn(listener, timeSeries);
+	listener.monitored.set(true);
+	await utilities.waitModelReady(listener);
+	return monitoringState(device.id);
+}
+
+export function stopMonitoring(device) {
+	const listener = listeners.get(device.id);
+	if (listener && listener !== -1 && listener.monitored) listener.monitored.set(false);
+	return monitoringState(device.id);
+}
+
+export function setTimeSeries(device, mode) {
+	setTimeSeriesOn(listeners.get(device.id), mode);
+	return monitoringState(device.id);
+}

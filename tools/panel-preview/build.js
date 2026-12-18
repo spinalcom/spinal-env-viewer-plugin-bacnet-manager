@@ -18,6 +18,10 @@ const vuePlugin = {
       return { contents: code, loader: "js", resolveDir: path.dirname(args.path) };
     });
     b.onResolve({ filter: /^spinal-env-viewer-panel-manager-service$/ }, () => ({ path: path.resolve("mock-panel.js") }));
+    // l'accès au Hub (graphe + modèles de l'organ) est remplacé par des données simulées
+    b.onResolve({ filter: /^\.\/hub$/ }, () => ({ path: path.resolve("mock-hub.js") }));
+    b.onResolve({ filter: /^spinal-env-viewer-plugin-excel-manager-service$/ }, () => ({ path: path.resolve("mock-excel.js") }));
+    b.onResolve({ filter: /^exceljs\/dist\/exceljs\.min\.js$/ }, () => ({ path: path.resolve(__dirname, "../../../../../node_modules/exceljs/dist/exceljs.min.js") }));
     b.onResolve({ filter: /^vue$/ }, () => ({ path: require.resolve("vue/dist/vue.runtime.common.js") }));
   },
 };

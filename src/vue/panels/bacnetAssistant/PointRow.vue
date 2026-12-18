@@ -1,0 +1,83 @@
+<template>
+  <!-- une ligne de la table des points : composant à part pour qu'une valeur ou un réglage ne redessine que sa ligne -->
+  <tr class="bxa-clickable bxa-prow-main" @click="$emit('open', point)">
+    <td class="bxa-nowrap"><b>{{ type.short }}{{ point.instance }}</b> <span class="bxa-tag info" v-if="type.cmd">cmd</span></td>
+    <td :title="point.description ? point.name + ' — ' + point.description : point.name">{{ point.name }} <small class="bxa-muted" v-if="point.description">{{ point.description }}</small></td>
+    <td class="bxa-muted" :title="point.group">{{ point.group }}</td>
+    <td class="num"><b :key="flash ? t : 0" :class="{ 'bxa-flash': flash }">{{ value }}</b></td>
+    <td v-if="showSup" @click.stop>
+      <select
+        v-if="sup"
+        class="bxa-inline bxa-sup"
+        :class="{ off: sup.interval === '0', cov: sup.interval === 'COV', pending }"
+        :disabled="pending"
+        @mouseenter="armed = true"
+        @focus="armed = true"
+        @mousedown="armed = true"
+        @change="$emit('set', point, $event.target.value)"
+      >
+        <template v-if="armed">
+          <option v-for="o in allOptions" :key="o.value" :value="o.value" :selected="o.value === supValue">{{ o.value === "family" ? familyLabel : o.label }}</option>
+        </template>
+        <option v-else :value="supValue" selected>{{ supLabel }}</option>
+      </select>
+      <span v-else class="bxa-muted bxa-small" title="Objet absent du profil : relisez les objets (profil automatique) ou complétez le profil dans « Profil »">hors profil</span>
+    </td>
+    <td class="num bxa-nowrap">
+      <button class="bxa-chart-btn" title="Ouvrir l'historique dans « Endpoint Chart viewer »" @click.stop="$emit('chart', point)"><i class="md-icon md-icon-font md-theme-default">show_chart</i></button>
+      <i class="md-icon md-icon-font md-theme-default bxa-chev">chevron_right</i>
+    </td>
+  </tr>
+</template>
+
+<script>
+import { fmtPoint, objectType } from "./store";
+import { intervalKey, intervalLabel } from "./profilePlan";
+
+export default {
+  name: "PointRow",
+  props: {
+    point: { type: Object, required: true },
+    live: { type: Object, default: null }, // { t, flash } : dernière mise à jour reçue (clignotement de la valeur)
+    showSup: { type: Boolean, default: false },
+    sup: { type: Object, default: null }, // { interval, override, absent }
+    auto: { type: Boolean, default: false }, // profil avec fréquences par famille : « famille » possible
+    options: { type: Array, required: true },
+    familyLabel: { type: String, default: "Famille" },
+    pending: { type: Boolean, default: false },
+  },
+  data() {
+    return { armed: false }; // liste complète des fréquences construite au survol seulement
+  },
+  computed: {
+    supLabel() {
+      if (this.supValue === "family") return this.familyLabel;
+      const o = this.options.find((x) => x.value === this.supValue);
+      return o ? o.label : intervalLabel(this.supValue);
+    },
+    /** options, plus la fréquence actuelle si elle est personnalisée (réglée dans l'éditeur de profil) */
+    allOptions() {
+      if (this.supValue === "family" || this.options.some((o) => o.value === this.supValue)) return this.options;
+      return [...this.options, { value: this.supValue, label: intervalLabel(this.supValue) + " (personnalisé)" }];
+    },
+    type() {
+      return objectType(this.point.typeId);
+    },
+    t() {
+      return this.live ? this.live.t : 0;
+    },
+    flash() {
+      return !!(this.live && this.live.flash);
+    },
+    value() {
+      return fmtPoint(this.point);
+    },
+    supValue() {
+      const s = this.sup;
+      if (!s) return "";
+      if (this.auto && !s.override) return "family";
+      return s.override ? intervalKey(s.override) : s.interval;
+    },
+  },
+};
+</script>

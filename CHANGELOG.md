@@ -1,5 +1,131 @@
 # Changelog
 
+## Non publié
+
+### Supervision : indicateurs activés automate par automate
+- Nouvelle colonne « Indicateurs » : deux boutons par automate, « BACnet » (statut de communication, taux de réussite, temps de réponse, dernier échange) et « Ping » (joignabilité et temps de réponse ICMP). Un clic active ou désactive ; l'organ applique le changement sans redémarrer.
+- Action groupée « Indicateurs » dans la barre de sélection : activer ou désactiver une famille d'indicateurs sur les automates sélectionnés.
+- Le réglage est porté par le modèle de supervision de l'automate (`communicationIndicators`, `pingIndicators`) : il faut avoir démarré sa supervision au moins une fois. Il remplace les variables `ADD_BACNET_INDICATORS` et `ADD_PING_INDICATORS` du `.env` de l'organ.
+
+### Fiche d'un point : historique du Hub
+- La courbe de la fiche d'un point (clic sur une ligne de « Automates & points ») ne montrait que les changements de valeur reçus depuis l'ouverture de l'assistant : une variable stable n'y affichait rien, alors que l'organ enregistre bien son historique. Elle lit maintenant les séries temporelles du Hub sur les dernières 24 h (`spinal-model-timeseries`, `hub.loadHistory`), complétées par les valeurs reçues ensuite, avec le nombre de valeurs, l'heure de la dernière, un bouton « actualiser » et une explication quand rien n'est enregistré.
+- Courbe lisible : tracé en paliers jusqu'à maintenant (une valeur constante s'affiche en ligne au milieu au lieu de se confondre avec le bord du cadre), bornes min/max, heure de début, curseur au survol avec l'heure et la valeur.
+- Bouton « historique » (icône courbe) sur chaque ligne de « Automates & points » et bouton « Ouvrir l'historique complet » dans la fiche : ouvrent la variable dans le panneau « Endpoint Chart viewer » (`spinal-env-viewer-plugin-endpoint_chart_viewer`, panneau `endpoint_chart_viewer`) avec ses périodes 1 h / 24 h / 7 j / personnalisée. Message d'erreur si le panneau n'est pas installé.
+- Dépendance : `spinal-model-timeseries` (déjà présent dans le viewer, 1.0.20).
+
+### Lancer la supervision en moins de clics
+- Supervision : bouton **« Tout démarrer (N) »** : démarre en un clic tous les automates affichés qui ont un profil et ne sont pas supervisés, avec l'historique choisi dans la barre. Plus besoin de tout sélectionner.
+- « Démarrer » et « Redémarrer » appliquent directement l'historique choisi : « Appliquer » ne sert plus qu'à changer l'historique sans démarrer.
+- L'historique choisi et le dernier onglet utilisé sont retenus d'une ouverture à l'autre (`localStorage`, `prefs.js`) : l'assistant rouvre par exemple directement l'onglet Supervision.
+
+### Créer un profil en moins de clics
+- L'éditeur de profil s'ouvre aussi depuis l'onglet Supervision : bouton profil sur chaque ligne, et « aucun profil · créer » sur les automates sans profil.
+- **« Créer, lier et démarrer »** (ou « Enregistrer et démarrer ») : enregistre le profil, le lie à l'automate et démarre la supervision avec l'historique retenu, en un clic. « Enregistrer » seul reste disponible.
+- Sans sélection, les fréquences (1 min, 5 min, COV, Non supervisé, Autre…, personnalisé) s'appliquent à tous les points affichés : filtrer par type (ex. « Entrées ») puis cliquer « 1 min » suffit.
+
+### Supervision : historique « Sur changement »
+- Choisir « Sur changement » (action groupée ou liste d'un automate) affichait toujours « Tout enregistrer » et l'organ enregistrait toutes les valeurs : `saveTimeSeries` est créé booléen par `SpinalListenerModel`, et y écrire `"onChange"` le convertissait en `true`. L'attribut est maintenant remplacé quand le type change (`setListenerTimeSeries`, `js/timeSeriesModes.js`). Même correction dans l'ancien panneau de supervision (`devicemonitor.vue`).
+- Test : `tools/tests/timeSeriesModes.test.js` (vrais modèles spinal-core).
+
+### Maintenance
+- `store.js` découpé : types BACnet (`bacnetTypes.js`), cibles de découverte et import Excel (`targets.js`), formatage et export CSV (`format.js`). `store.js` les réexporte : aucun changement pour les composants.
+- Tests du plugin : `npm test` (15 tests sur les profils, cibles, import Excel, formatage). Les modules ES sont regroupés avec l'esbuild de `tools/panel-preview` (`npm install` une fois dans ce dossier).
+- Nom du fichier compilé : le build du viewer utilise `--no-content-hash`, le nom du plugin compilé ne change donc jamais et les navigateurs gardent l'ancienne version (Ctrl+Shift+R nécessaire). Le retrait de l'option est bloqué : sans le cache de Parcel, le build échoue sur `node_modules/spinal-env-viewer-plugin-control-endpoint/src/vue/dialogs/linkControlPointDialog.vue` (paquet tiers installé le 3 décembre). À corriger dans ce paquet avant de retirer l'option ; d'ici là, ne pas vider `.parcel-cache`.
+
+### Automates & points : chargement des points
+- Indicateur de chargement avec progression (« 900 / 2011 points ») à l'ouverture d'un automate dont les points ne sont pas encore chargés.
+- Les points sont lus par lots de 100 et le navigateur reprend la main entre deux lots : la page ne gèle plus pendant le chargement.
+- Un même automate n'est plus chargé deux fois en parallèle.
+- Table des points : colonnes « Tendance » et « Mise à jour » retirées ; la valeur suit en temps réel les changements reçus du Hub (elle clignote quand elle change).
+- Types d'objets à lire : liste déroulante à choix multiples « Types à récupérer » (AI, AO, AV…) au lieu des cases à cocher.
+- Bouton « Lire les objets » renommé « Récupérer les variables » (et libellés associés dans les autres onglets).
+- Retrait du sélecteur de mode et du bouton « Tout lire » en haut de la liste des automates (le lien « tout lire » par réseau et « N non chargé(s) » restent).
+
+### Éditeur de profil : plus de famille, table rapide, actions groupées
+- La fréquence par famille disparaît de l'éditeur, en création comme en modification. Un profil qui en avait est repris point par point (fréquence réelle de chaque point, avec un avertissement), puis enregistré sans famille.
+- Table des points de l'éditeur **virtualisée** : seules les lignes visibles sont dessinées (une trentaine, quel que soit le nombre de points, testé avec 2 110).
+- **Sélection** séparée de la supervision :
+  - case par ligne, clic sur la ligne, Maj + clic pour une plage ;
+  - case d'en-tête pour tous les points affichés ;
+  - filtre « Sélectionnés ».
+- **Actions groupées** sur la sélection : 1 min, 5 min, COV, Non supervisé, « Autre… » (10 s, 30 s, 15 min, 1 h), et **intervalle personnalisé** (valeur + s / min / h).
+- Les intervalles personnalisés s'affichent « 45 s (personnalisé) » dans l'éditeur et dans la colonne Supervision. `intervalLabel` gère les heures ; nouvelle fonction `intervalOptions`.
+- Table « Automates & points » virtualisée elle aussi (lignes de hauteur fixe, description sur la même ligne). Avec 2 110 points, 25 lignes dans la page au lieu de 2 110 (621 éléments au lieu de 37 000), et clics, filtre et défilement en moins de 40 ms. L'affichage progressif par tranches est retiré.
+
+### Création de profil sans notion de famille
+- Un profil créé dans l'éditeur n'a plus de fréquence par famille :
+  - aucun point n'est coché au départ ;
+  - chaque point coché prend la fréquence choisie à côté de « cocher les affichés » (1 min par défaut, COV possible) ;
+  - chaque point peut ensuite être réglé un par un.
+- Le profil est enregistré avec des familles toutes « non supervisé », et chaque point avec un réglage explicite (`intervalOverride`). Les objets que l'organ ajoute plus tard ne sont donc pas supervisés.
+- Pour ces profils, l'option « Famille » n'apparaît ni dans l'éditeur ni dans la colonne Supervision de la table des points (`usesFamilies`). L'organ crée désormais lui aussi ses profils automatiques sans famille. Seuls les anciens profils, ou ceux créés avec `BACNET_AUTO_PROFILE_INTERVALS`, gardent des fréquences par famille.
+- Le filtre de l'éditeur s'appelle désormais « Tous les types ».
+
+### Réactivité de « Automates & points » et de l'éditeur de profil
+- Clics plus rapides sur les gros automates (mesuré sur 610 points) :
+  - chaque ligne de la table des points et de l'éditeur de profil est un composant (`PointRow`, `ProfileRow`) : une valeur ou un réglage ne redessine que sa ligne ;
+  - la liste des fréquences n'a qu'une option tant qu'on ne la survole pas (des milliers d'options en moins) ;
+  - l'icône de fin de ligne n'est plus un composant ;
+  - la table s'affiche par tranches : les 60 premières lignes tout de suite, la suite image par image.
+- Valeurs en temps réel : au plus 30 valeurs clignotent par seconde. Des centaines d'animations simultanées faisaient repeindre toute la table en continu.
+- Réglage de fréquence dans la table : affiché tout de suite, puis écrit dans le profil. Seule la liste concernée est bloquée pendant l'écriture, et le profil n'est plus relu en entier après chaque réglage.
+- `profileWriter` :
+  - structure de supervision gardée en cache par profil, invalidée quand l'organ (ou un autre poste) modifie le profil ;
+  - écritures sur un même profil exécutées l'une après l'autre, ce qui évite de créer deux fois le même intervalle lors de réglages rapides.
+
+### « Automates & points » : automates non chargés, éditeur de profil
+- **Automate non chargé** (aucun objet lu dans le graphe) : étiquette « non chargé » dans la liste, compteur par réseau (un clic lance la lecture de ces automates), et encart explicatif avec un bouton « Lire les objets » à la place de la table vide. Le nombre d'objets est compté sans charger les points (`hub.countPoints`).
+- **Éditeur de profil** (bouton « Profil ») :
+  - choix du profil : nouveau (nom proposé), ou un profil existant (liste des profils, avec mention lié / automatique / partagé) ;
+  - fréquence par famille, pour les profils automatiques ;
+  - liste des points : case « supervisé » et fréquence pour chaque point (Famille, Non supervisé, COV, 10 s … 1 h), avec filtres (texte, famille, supervisés ou non) et actions sur les points affichés (cocher, décocher, fréquence).
+- **Enregistrement** : crée le profil ou modifie le profil choisi, puis **le lie à l'automate s'il ne l'est pas déjà** (le profil lié est remplacé, avec un avertissement). Un objet absent du profil y est ajouté. Avertissement si le profil est partagé avec d'autres automates. Option « Démarrer la supervision ensuite ».
+- Les points non cochés restent dans le profil pour la liaison BIM, mais ne sont pas lus. Dans un profil automatique, chaque choix est mémorisé (`intervalOverride`) et conservé par l'organ ; les objets découverts plus tard suivent la fréquence de leur famille.
+
+### Fréquence de supervision par point
+- « Automates & points » : nouvelle colonne **Supervision** dans la table des points. Pour chaque point, on choisit l'intervalle de sa famille (profil automatique), « Non supervisé », « COV (sur changement) », 10 s, 30 s, 1 min, 5 min, 15 min ou 1 h. Le réglage est écrit dans le profil lié, et l'organ relance la supervision de l'automate avec ce profil.
+- Une liste dans la barre d'outils applique un réglage à tous les points affichés, filtre compris.
+- Avertissement quand le profil, fait à la main, est partagé par plusieurs automates. Lien « générer le profil » quand l'automate n'a pas de profil.
+- Correctif : le Studio pouvait créer un second contexte « deviceProfileContext » quand l'organ avait créé le premier après l'ouverture du Studio. Les intervalles et profils créés là n'étaient pas vus par la supervision. Le contexte est désormais retrouvé à partir du profil, ou en cherchant directement dans le graphe.
+
+### Profil automatique
+- Le bouton **Profil** (Automates & points) ouvre le tiroir de profil.
+  - Si l'automate a un profil automatique (créé et tenu à jour par l'organ à chaque lecture des objets), on y modifie les intervalles par famille. Les objets sont déplacés et la supervision en cours en tient compte.
+  - Sinon, le tiroir génère un profil comme avant. Ce profil porte désormais les marqueurs du profil automatique, et l'organ le tiendra donc à jour.
+- Un profil lié à la main est signalé comme tel et n'est jamais modifié automatiquement.
+- Nouvelle étape affichée pendant les lectures : « met à jour le profil de l'automate ».
+
+### Génération automatique d'un profil
+- Nouveau bouton **Générer un profil** dans « Automates & points ». Il crée un profil de supervision à partir d'un automate déjà découvert et de tous ses objets lus. Le profil est créé dans le contexte `deviceProfileContext`, avec la structure lue par l'organ et par le plugin « device profile » : BacnetValues, puis groupes, puis items (`IDX` = instance − 1), et Supervision → Measures → intervalles.
+- Un intervalle de supervision se choisit par famille : entrées (1 min par défaut), sorties (1 min), valeurs (5 min) et autres (non supervisé par défaut). Les objets non supervisés restent dans le profil, rattachés à « Not Monitored ».
+- Options : lier le profil à l'automate (via `LinkBmsDeviceService`, comme « Link to profile », en remplaçant le profil déjà lié) et démarrer la supervision.
+- Les types d'objets non gérés par les profils, comme l'objet Device, sont ignorés et leur nombre est signalé. Le type BitString est nommé `bitstringValue`, ce qui permet à l'organ de le reconnaître.
+
+### Lecture des objets en lot
+- Avec un organ récent (`bacnetFeatures` contient `objectReadQueue`), « tout lire » dépose toutes les demandes d'un coup, par paquets de 10. L'organ les traite en parallèle et la lecture continue même si le Studio est fermé.
+- Avec un ancien organ, les demandes partent une par une, comme avant.
+- Nouveau bouton **Tout lire (tous réseaux)**. Choix du mode :
+  - « Nouveaux et modifiés » (recommandé : comparaison de `Database_Revision`) ;
+  - « Sans points uniquement » ;
+  - « Tous (forcer) ».
+  Le bouton « Lire les objets » d'un automate force toujours la relecture.
+- **Synthèse du lot** : progression X/Y, en cours, en file, lus, ignorés, échecs. Les échecs du lot ne s'affichent plus un par un en notification, et le bouton **Relancer les échecs** les relance.
+- À l'ouverture du panneau, l'assistant reprend le suivi des lectures encore en cours dans l'organ.
+- Surveillance : avec un organ récent, une lecture n'est abandonnée qu'après 2 min 30 sans battement de cœur, et une longue file d'attente n'est donc plus prise pour une panne. Avec un ancien organ, les règles précédentes s'appliquent.
+
+### Assistant d'intégration sans toolkit
+- L'assistant n'utilise plus `spinal-bacnet-toolkit` : plus de serveur HTTP, de jeton ni d'URL à saisir. Tout passe par le Hub et l'organ (`SpinalDiscoverModel`, `SpinalBacnetValueModel`, `SpinalListenerModel`, `SpinalPilotModel`).
+- **Découverte** : broadcast ou liste d'adresses (IP[:port] [deviceId], plages `a.b.c.10-40`, sous-réseaux `/24`, `bbmd`, copier-coller Excel), signalement des automates déjà dans le graphe, création directe dans un réseau nouveau ou existant.
+- **Import Excel** des cibles de découverte (bouton ou glisser-déposer sur le champ « Cibles ») : fichier `.xlsx` avec les colonnes « Address » et « Device ID », plus « Port » et « Process/Mode » (`bbmd`) en option ; toutes les feuilles sont lues, casse, espaces et accents des en-têtes ignorés.
+- **Automates & points** : automates du graphe par réseau, endpoints avec valeurs en temps réel et mini-tendance, « Lire les objets » (par automate ou par réseau, mis en file), export CSV.
+- **Lire les objets** : affiche l'étape réelle de l'organ (prise en charge, liste des objets, détail, création dans le graphe) et l'avancement. La lecture n'attend plus indéfiniment : elle est abandonnée avec un message explicite si l'organ ne prend pas la demande en charge (3 min) ou ne donne plus de nouvelles (5 min). La demande est retirée du graphe à la fin, et la raison d'un échec reste affichée sous l'automate.
+- **Pilotage** dans le tiroir d'un point : valeur + priorité BACnet, résultat renvoyé par l'organ, journal de session.
+- **Supervision** : profil, état du listener, historisation, démarrage / arrêt / redémarrage en masse, indicateurs de communication publiés par l'organ.
+- **Commissioning** : rapport calculé depuis le graphe (score, points de contrôle, constats), exports CSV et version imprimable.
+- **Organ** : attributs du modèle, réseaux, redémarrage à distance.
+- Supprimés : `src/js/toolkitClient.js`, l'onglet « Alarmes & outils », le bouton « import from assistant » du template unicast et le pré-remplissage `prefillIps` du panneau de découverte.
+- Banc de prévisualisation : `tools/panel-preview` remplace `hub.js` par un faux Hub (`mock-hub.js`) et le service Excel par `mock-excel.js`.
+
 ## 2.1.0 — 2026-12-15
 
 ### Nouveautés

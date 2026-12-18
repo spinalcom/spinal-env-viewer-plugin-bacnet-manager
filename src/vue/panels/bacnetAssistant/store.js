@@ -1,93 +1,64 @@
 /*
- * État partagé + accès API de l'assistant d'intégration BACnet (spinal-bacnet-toolkit).
+ * État partagé de l'assistant d'intégration BACnet.
  *
- * Résolution de l'adresse de l'assistant, par ordre de priorité :
- *   1. attribut `bacnetAssistant.url` publié par l'organ dans son modèle (BACNET_TOOLKIT_PUBLIC_URL)
- *   2. configuration saisie dans le panneau (localStorage, par organ)
- * Le jeton n'est jamais publié dans le Hub : il est saisi une fois et gardé dans le navigateur.
+ * Toutes les données viennent du Hub (graphe + modèles traités par l'organ), via ./hub.
+ * L'état réactif ne contient que des objets simples ; les SpinalNode restent dans hub.js.
  */
+import { buildProfilePlan, intervalKey, PROFILE_OBJECT_TYPES } from "./profilePlan";
 import Vue from "vue";
+import * as hub from "./hub";
+import { objectType, SENSOR_TYPES } from "./bacnetTypes";
 
-const STORAGE_KEY = "spinal-bacnet-toolkit";
+// modules extraits, réexportés pour les composants qui importent depuis ./store
+export { OBJECT_TYPES, objectType, SENSOR_TYPES } from "./bacnetTypes";
+export { parseTargets, excelToTargetLines } from "./targets";
+export { unitShort, fmtValue, fmtPoint, ago, sparkPath, healthOf, downloadCsv } from "./format";
 
-function readStorage() {
-	try {
-		return JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
-	} catch (e) {
-		return {};
-	}
-}
+/* valeurs mises à jour qui clignotent : au plus FLASH_MAX par fenêtre de FLASH_WINDOW ms */
+const FLASH_WINDOW = 1000; // ms
+const FLASH_MAX = 30; // valeurs qui clignotent au plus par fenêtre
 
-export function saveLocalConfig(organName, config) {
-	const all = readStorage();
-	all[organName || "default"] = { url: (config.url || "").replace(/\/+$/, ""), token: config.token || "" };
-	try {
-		localStorage.setItem(STORAGE_KEY, JSON.stringify(all));
-	} catch (e) {
-		/* stockage indisponible */
-	}
-}
+const DISCOVER = hub.DISCOVER_STATES;
 
-export function loadLocalConfig(organName) {
-	return readStorage()[organName || "default"] || { url: "", token: "" };
-}
-
-/** Lit l'adresse publiée par l'organ dans son modèle (si l'organ patché a démarré l'assistant) */
-export async function readPublishedConfig(organNode) {
-	try {
-		if (!organNode || typeof organNode.getElement !== "function") return null;
-		const model = await organNode.getElement(true);
-		const info = model && model.bacnetAssistant && model.bacnetAssistant.get ? model.bacnetAssistant.get() : null;
-		return info && info.url ? info : null;
-	} catch (e) {
-		return null;
-	}
-}
+/** modes de « tout lire » (organs récents) */
+export const READ_MODES = hub.READ_MODES || { changed: "Nouveaux et modifiés", missing: "Sans points uniquement", force: "Tous (forcer)" };
 
 export function createStore() {
 	const state = Vue.observable({
-		config: { url: "", token: "" },
-		published: null, // { url, tokenRequired, readOnly, startedAt }
-		connected: false,
+		loading: false,
 		error: "",
-		status: null,
+		organ: { id: "", name: "", type: "", attributes: [], canRestart: false },
+		networks: [],
 		devices: [],
-		points: {}, // deviceKey -> PointInfo[]
-		monitor: [],
-		audit: [],
-		discovering: false,
-		discoveryMsg: "",
-		discoveryProgress: null,
-		scanProgress: {}, // deviceKey -> {done,total}
 		currentDevice: "",
-		drawer: null, // { deviceKey, key }
+		pointsLoading: {},
+		points: {}, // device id -> point[]
+		pointCounts: {}, // device id -> nombre d'objets dans le graphe (0 = automate non chargé)
+		live: {}, // point id -> { t, history } (points de l'automate affiché)
+		reads: {}, // device id -> { running, queued, progress, label, ok, skipped, at }
+		batch: null, // lot de lecture en cours ou dernier lot : { ids, startedAt, mode }
+		monitoring: {}, // device id -> { profile, monitored, timeSeries, busy }
+		supervision: {}, // device id -> { loading, profile, points: { `${typeId}_${instance}`: { interval, override, absent } } }
+		communication: {}, // device id -> indicateurs publiés par l'organ
+		discovery: { state: DISCOVER.initial, devices: [], message: "", startedAt: 0, network: "" },
+		writes: [], // journal des écritures de la session
+		drawer: null, // point id
+		profileFor: "", // automate dont l'éditeur de profil est ouvert
 		toast: null,
 	});
 
-	let source = null;
-	let refreshTimer = null;
+	let ctx = {}; // { graph, context, organ, networkInfo } — non réactif
+	let discovery = null;
+	let discoveryToken = null;
+	let unwatch = [];
+	const pointLoads = {}; // chargements de points en cours, par automate
+	let readQueue = Promise.resolve();
+	let session = 0; // incrémenté à chaque ouverture : les suivis d'une session précédente n'écrivent plus dans l'état
 
 	const store = {
 		state,
 
-		url(path) {
-			return state.config.url + path;
-		},
-		withToken(path) {
-			const u = state.config.url + path;
-			return state.config.token ? u + (u.includes("?") ? "&" : "?") + "token=" + encodeURIComponent(state.config.token) : u;
-		},
-
-		async api(method, path, body) {
-			if (!state.config.url) throw new Error("Adresse de l'assistant non configurée");
-			const headers = { "Content-Type": "application/json" };
-			if (state.config.token) headers.Authorization = "Bearer " + state.config.token;
-			const res = await fetch(state.config.url + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
-			const data = await res.json().catch(() => ({}));
-			if (!res.ok) throw new Error(data.error || res.statusText);
-			return data;
-		},
-
+		/* ------------------------------------------------------- utilitaires */
 		notify(message, error = false) {
 			state.toast = { message, error, at: Date.now() };
 			const at = state.toast.at;
@@ -96,166 +67,591 @@ export function createStore() {
 			}, error ? 6000 : 3000);
 		},
 
-		/** exécute une action et affiche l'erreur éventuelle */
 		async run(fn) {
 			try {
 				return await fn();
 			} catch (e) {
+				console.error("[bacnet assistant]", e);
 				store.notify(e.message || String(e), true);
 				return undefined;
 			}
 		},
 
-		async connect(config) {
-			store.disconnect();
-			state.config = { url: (config.url || "").replace(/\/+$/, ""), token: config.token || "" };
-			state.error = "";
-			state.connected = false;
-			if (!state.config.url) return false;
+		device(id) {
+			return state.devices.find((d) => d.id === id);
+		},
+		point(id) {
+			for (const list of Object.values(state.points)) {
+				const p = list.find((x) => x.id === id);
+				if (p) return p;
+			}
+			return undefined;
+		},
+		deviceOfPoint(id) {
+			const entry = Object.entries(state.points).find(([, list]) => list.some((p) => p.id === id));
+			return entry ? store.device(entry[0]) : undefined;
+		},
+		params() {
+			return ctx;
+		},
+		/** nœud Spinal d'un automate / point (pour ouvrir les autres panneaux du Studio) */
+		nodeOf(id) {
+			return hub.getNode(id);
+		},
+
+		/* ------------------------------------------------------- ouverture */
+		async open(params) {
+			store.dispose();
+			ctx = params || {};
+			Object.assign(state, {
+				error: "",
+				networks: [],
+				devices: [],
+				currentDevice: "",
+				points: {},
+				pointCounts: {},
+				pointsLoading: {},
+				live: {},
+				reads: {},
+				batch: null,
+				monitoring: {},
+				supervision: {},
+				communication: {},
+				drawer: null,
+				profileFor: "",
+			});
+			await store.resetDiscovery();
+			if (!ctx.organ) {
+				state.error = "Ouvrez l'assistant depuis un organ BACnet ou un réseau BMS.";
+				return;
+			}
+			state.loading = true;
 			try {
-				state.status = await store.api("GET", "/api/status");
-				state.connected = true;
-				await Promise.all([store.loadDevices(), store.loadMonitor()]);
-				store.listen();
-				return true;
+				state.organ = await hub.readOrgan(ctx.organ);
+				await store.loadInventory();
+				store.resumeReads(); // lectures déposées avant l'ouverture (ou depuis un autre poste)
+				if (ctx.networkInfo) {
+					const first = state.devices.find((d) => d.networkName === ctx.networkInfo.name);
+					if (first) state.currentDevice = first.id;
+				}
 			} catch (e) {
+				console.error(e);
 				state.error = e.message || String(e);
-				return false;
+			} finally {
+				state.loading = false;
 			}
 		},
 
-		disconnect() {
-			if (source) source.close();
-			source = null;
-			state.connected = false;
+		async loadInventory() {
+			const networks = await hub.loadNetworks(ctx.organ, ctx.context);
+			const devices = [];
+			for (const n of networks) {
+				const list = await hub.loadDevices(n);
+				n.devices = list.length;
+				devices.push(...list);
+			}
+			const order = new Map(networks.map((n, i) => [n.id, i]));
+			devices.sort((a, b) => order.get(a.networkId) - order.get(b.networkId) || a.deviceId - b.deviceId);
+			state.networks = networks;
+			state.devices = devices;
+			if (state.currentDevice && !store.device(state.currentDevice)) state.currentDevice = "";
+			if (!state.currentDevice && devices.length) state.currentDevice = devices[0].id;
+			store.loadPointCounts(); // en arrière-plan : repère les automates non chargés
 		},
 
-		async loadStatus() {
-			state.status = await store.api("GET", "/api/status");
-		},
-		async loadDevices() {
-			state.devices = await store.api("GET", "/api/devices");
-			if (!state.currentDevice && state.devices.length) state.currentDevice = state.devices[0].key;
-		},
-		async loadPoints(deviceKey) {
-			const pts = await store.api("GET", `/api/devices/${encodeURIComponent(deviceKey)}/points`);
-			Vue.set(state.points, deviceKey, pts);
-			return pts;
-		},
-		async loadMonitor() {
-			state.monitor = await store.api("GET", "/api/monitor");
-		},
-		async loadAudit() {
-			state.audit = await store.api("GET", "/api/audit");
+		/** nombre d'objets de chaque automate dans le graphe (sans charger les points) */
+		async loadPointCounts(deviceIds = state.devices.map((d) => d.id)) {
+			for (let i = 0; i < deviceIds.length; i += 10) {
+				await Promise.all(
+					deviceIds.slice(i, i + 10).map(async (id) => {
+						try {
+							Vue.set(state.pointCounts, id, await hub.countPoints(id));
+						} catch (e) {
+							console.warn("[bacnet assistant] décompte des objets impossible", e);
+						}
+					}),
+				);
+			}
 		},
 
-		device(key) {
-			return state.devices.find((d) => d.key === key);
+		/** automate jamais lu : aucun objet dans le graphe (undefined tant que le décompte n'est pas fait) */
+		isUnloaded(deviceId) {
+			if (state.points[deviceId]) return state.points[deviceId].length === 0;
+			const count = state.pointCounts[deviceId];
+			return count === undefined ? undefined : count === 0;
 		},
 
-		/* --------------------------- temps réel --------------------------- */
-		listen() {
-			if (typeof EventSource === "undefined") return;
-			source = new EventSource(store.withToken("/api/events"));
-			source.onerror = () => (state.connected = source && source.readyState === 1);
-			source.onopen = () => (state.connected = true);
-			const on = (type, fn) => source.addEventListener(type, (e) => fn(JSON.parse(e.data)));
+		/* --------------------------------------------------------- points */
+		async loadPoints(deviceId, { force = false } = {}) {
+			if (!force && state.points[deviceId]) return state.points[deviceId];
+			if (pointLoads[deviceId]) return pointLoads[deviceId];
+			Vue.set(state.pointsLoading, deviceId, { done: 0, total: state.pointCounts[deviceId] || 0 });
+			const load = (async () => {
+				const points = await hub.loadPoints(deviceId, (done, total) => {
+					if (state.pointsLoading[deviceId]) state.pointsLoading[deviceId] = { done, total };
+				});
+				points.sort((a, b) => (a.typeId - b.typeId) || (Number(a.instance) - Number(b.instance)));
+				Vue.set(state.points, deviceId, points);
+				Vue.set(state.pointCounts, deviceId, points.length);
+				if (deviceId === state.currentDevice) store.watchDevice(deviceId);
+				return points;
+			})();
+			pointLoads[deviceId] = load;
+			try {
+				return await load;
+			} finally {
+				delete pointLoads[deviceId];
+				Vue.delete(state.pointsLoading, deviceId);
+			}
+		},
 
-			on("device", (d) => {
-				const i = state.devices.findIndex((x) => x.key === d.key);
-				if (i >= 0) state.devices.splice(i, 1, Object.assign({}, state.devices[i], d));
-				else state.devices.push(d);
-			});
-			on("discovery", (p) => {
-				if (p.phase === "whois" && p.found !== undefined) state.discoveryMsg = `Recherche… ${p.found} automate(s) — ${(p.elapsed / 1000).toFixed(1)} s`;
-				if (p.phase === "enrich" && p.total) {
-					state.discoveryProgress = (p.done / p.total) * 100;
-					state.discoveryMsg = `Lecture des informations ${p.done}/${p.total}`;
+		/** ouvre l'historique du point dans le panneau « Endpoint Chart viewer » */
+		openChart(pointId) {
+			try {
+				hub.openChartViewer(pointId);
+			} catch (e) {
+				console.error(e);
+				this.notify(`Graphique impossible à ouvrir : ${e.message || e}`, true);
+			}
+		},
+
+		/** historique enregistré dans le Hub (dernières `hours` heures) : [{ t, v }] */
+		loadHistory(pointId, hours = 24) {
+			return hub.loadHistory(pointId, hours);
+		},
+
+		/** charge les points de tous les automates (pour le rapport), sans suivi temps réel */
+		async loadAllPoints(onProgress) {
+			let done = 0;
+			for (const d of state.devices) {
+				if (!state.points[d.id]) await store.run(() => store.loadPoints(d.id));
+				if (onProgress) onProgress(++done, state.devices.length);
+			}
+		},
+
+		/** suit en temps réel les valeurs de l'automate affiché (et seulement lui) */
+		watchDevice(deviceId) {
+			unwatch.forEach((fn) => fn());
+			unwatch = [];
+			state.live = {};
+			// clignotement des valeurs mises à jour : seulement quand elles sont peu nombreuses ; des centaines
+			// d'animations simultanées obligent le navigateur à repeindre toute la table et ralentissent les clics
+			let windowStart = 0;
+			let updates = 0;
+			for (const p of state.points[deviceId] || []) {
+				unwatch.push(
+					hub.watchPoint(p.id, (value) => {
+						p.value = value;
+						const live = state.live[p.id] || { t: 0, history: [] };
+						const t = Date.now();
+						if (t - windowStart > FLASH_WINDOW) {
+							windowStart = t;
+							updates = 0;
+						}
+						updates++;
+						Vue.set(state.live, p.id, { t, flash: updates <= FLASH_MAX, history: live.history.concat([{ t, v: value }]).slice(-120) });
+					}),
+				);
+			}
+		},
+
+		/** lecture des objets par l'organ ; les demandes sont traitées une à une */
+		/** l'organ traite-t-il les lectures en lot (parallèle, modes, battement de cœur) ? */
+		supportsBatchRead() {
+			return (state.organ.features || []).includes("objectReadQueue");
+		},
+
+		/**
+		 * Lit les objets des automates. Organ récent : toutes les demandes sont déposées d'un coup et l'organ
+		 * les traite en parallèle, même si le Studio est fermé ; `mode` (changed / missing / force) lui dit
+		 * quels automates ignorer. Ancien organ : une demande après l'autre, toujours en relecture complète.
+		 */
+		readObjects(deviceIds, sensorTypes = SENSOR_TYPES, { mode = "force" } = {}) {
+			const ids = deviceIds.filter((id) => store.device(id));
+			if (!ids.length) return Promise.resolve();
+			const batch = store.supportsBatchRead();
+			state.batch = { ids: Array.from(new Set([...(store.batchActive() ? state.batch.ids : []), ...ids])), startedAt: Date.now(), mode: batch ? mode : "force" };
+			for (const id of ids) Vue.set(state.reads, id, { running: false, queued: true, progress: -1, label: "en attente", ok: null, skipped: false, at: 0 });
+
+			if (batch) return store._readBatch(ids, sensorTypes, mode);
+
+			const current = session;
+			const job = readQueue.then(async () => {
+				for (const id of ids) {
+					if (current !== session) return;
+					const device = store.device(id);
+					if (!device) continue;
+					Vue.set(state.reads, id, { running: true, queued: false, progress: -1, label: "demande envoyée à l'organ", ok: null, skipped: false, at: 0 });
+					let result;
+					try {
+						result = await hub.readDeviceObjects(ctx, device, sensorTypes, (progress, label) => Object.assign(state.reads[id], { progress, label }));
+					} catch (e) {
+						console.error(e);
+						result = { ok: false, reason: e.message || String(e) };
+					}
+					await store._readDone(id, result, current);
 				}
 			});
-			on("scan", (p) => {
-				if (p.phase === "details" && p.total) Vue.set(state.scanProgress, p.deviceKey, { done: p.done, total: p.total });
-				if (p.phase === "done") Vue.delete(state.scanProgress, p.deviceKey);
-			});
-			on("value", (v) => {
-				const m = state.monitor.find((x) => x.id === v.id);
-				if (!m) return;
-				// Vue.set : value / lastUpdate peuvent être absents du JSON initial (non réactifs sinon)
-				Vue.set(m, "value", v.value);
-				Vue.set(m, "lastUpdate", v.t);
-				if (m.status !== "cov-fallback") m.status = "ok";
-				m.reads++;
-				if (v.src === "cov") m.covNotifications++;
-				Vue.set(m, "history", (m.history || []).concat([{ t: v.t, v: v.value, src: v.src }]).slice(-120));
-			});
-			on("pointError", (v) => {
-				const m = state.monitor.find((x) => x.id === v.id);
-				if (m && m.status !== "cov-fallback") {
-					m.status = v.error === "stale" ? "stale" : "error";
-					Vue.set(m, "lastError", v.error);
+			readQueue = job.catch(() => undefined);
+			return job;
+		},
+
+		async _readBatch(ids, sensorTypes, mode) {
+			const current = session;
+			const tracks = [];
+			// dépôt par paquets de 10 pour ne pas saturer le Hub
+			for (let i = 0; i < ids.length; i += 10) {
+				const slice = ids.slice(i, i + 10);
+				const models = await Promise.all(
+					slice.map((id) =>
+						hub.submitObjectRead(ctx, store.device(id), sensorTypes, mode).catch((e) => {
+							console.error(e);
+							return { error: e };
+						}),
+					),
+				);
+				slice.forEach((id, k) => {
+					const model = models[k];
+					if (model && model.error) tracks.push(store._readDone(id, { ok: false, reason: model.error.message || String(model.error) }, current));
+					else tracks.push(store._track(id, model, current));
+				});
+			}
+			await Promise.all(tracks);
+		},
+
+		_track(id, model, current) {
+			if (current === session) Vue.set(state.reads, id, { running: false, queued: true, progress: -1, label: "demande envoyée à l'organ", ok: null, skipped: false, at: 0 });
+			return hub
+				.trackObjectRead(model, (progress, label, waiting) => {
+					if (current !== session || !state.reads[id]) return;
+					Object.assign(state.reads[id], { progress, label, running: !waiting, queued: !!waiting });
+				})
+				.then((result) => store._readDone(id, result, current));
+		},
+
+		async _readDone(id, result, current) {
+			if (current !== session) return;
+			const { ok = false, skipped = false, reason = "" } = result || {};
+			const device = store.device(id);
+			Vue.set(state.reads, id, { running: false, queued: false, progress: 100, label: ok ? (skipped ? reason : "objets lus") : reason || "échec de lecture", ok, skipped, at: Date.now() });
+			if (ok && !skipped) await store.run(() => store.loadPoints(id, { force: true }));
+			if (ok && state.supervision[id]) store.loadPointSupervision(id); // l'organ a pu créer ou mettre à jour le profil
+			else if (ok && skipped && !state.points[id] && id === state.currentDevice) await store.run(() => store.loadPoints(id));
+			else if (!ok && device && (!state.batch || state.batch.ids.length <= 1)) store.notify(`Lecture impossible sur « ${device.name || "(sans nom)"} » (#${device.deviceId})${reason ? " : " + reason : ""}`, true);
+		},
+
+		/** Reprend le suivi des lectures encore en cours dans l'organ. */
+		async resumeReads() {
+			const current = session;
+			try {
+				const pending = await hub.listPendingReads(ctx.organ);
+				const known = pending.filter((p) => store.device(p.deviceId) && !(state.reads[p.deviceId] && (state.reads[p.deviceId].running || state.reads[p.deviceId].queued)));
+				if (!known.length || current !== session) return;
+				state.batch = { ids: known.map((p) => p.deviceId), startedAt: Date.now(), mode: "", resumed: true };
+				known.forEach((p) => store._track(p.deviceId, p.model, current));
+			} catch (e) {
+				console.warn("[bacnet assistant] reprise des lectures impossible", e);
+			}
+		},
+
+		batchActive() {
+			return !!state.batch && state.batch.ids.some((id) => state.reads[id] && (state.reads[id].running || state.reads[id].queued));
+		},
+
+		/** synthèse du lot courant (ou du dernier lot) */
+		batchSummary() {
+			if (!state.batch) return null;
+			const sum = { total: state.batch.ids.length, running: 0, queued: 0, ok: 0, skipped: 0, failed: 0, failedIds: [] };
+			for (const id of state.batch.ids) {
+				const r = state.reads[id];
+				if (!r) continue;
+				if (r.running) sum.running++;
+				else if (r.queued) sum.queued++;
+				else if (r.ok && r.skipped) sum.skipped++;
+				else if (r.ok) sum.ok++;
+				else if (r.ok === false) {
+					sum.failed++;
+					sum.failedIds.push(id);
+				}
+			}
+			sum.done = sum.ok + sum.skipped + sum.failed;
+			return sum;
+		},
+
+		/* --------------------------------------------------------- pilotage */
+		async write(pointId, value, priority) {
+			const point = store.point(pointId);
+			const device = store.deviceOfPoint(pointId);
+			if (!point || !device) throw new Error("Point introuvable");
+			const entry = { t: Date.now(), pointId, device: device.name, deviceId: device.deviceId, point: point.name, object: `${objectType(point.typeId).short}${point.instance}`, value, priority, result: "pending", error: "" };
+			state.writes.unshift(entry);
+			const live = state.writes[0]; // version réactive
+			try {
+				live.result = await hub.writePoint(ctx.organ, device, point, value, priority);
+				if (live.result === "error") live.error = "refusé par l'automate ou injoignable";
+			} catch (e) {
+				live.result = "error";
+				live.error = e.message;
+			}
+			return live;
+		},
+
+		/* ------------------------------------------------------ supervision */
+		async loadMonitoring(deviceIds = state.devices.map((d) => d.id)) {
+			const tasks = deviceIds.map((id) => async () => {
+				try {
+					Vue.set(state.monitoring, id, Object.assign({ busy: false, error: "" }, await hub.readMonitoring(id)));
+				} catch (e) {
+					Vue.set(state.monitoring, id, { profile: "", monitored: false, timeSeries: "none", busy: false, error: e.message });
 				}
 			});
-			on("write", () => store.loadAudit().catch(() => undefined));
+			for (let i = 0; i < tasks.length; i += 20) await Promise.all(tasks.slice(i, i + 20).map((t) => t()));
+		},
 
-			clearInterval(refreshTimer);
-			refreshTimer = setInterval(() => {
-				if (state.connected) store.loadMonitor().catch(() => undefined);
-			}, 20000);
+		async loadCommunication(deviceIds = state.devices.map((d) => d.id)) {
+			for (const id of deviceIds) {
+				try {
+					Vue.set(state.communication, id, await hub.loadCommunication(id));
+				} catch (e) {
+					Vue.set(state.communication, id, {});
+				}
+			}
+		},
+
+		/* ------------------------------------------------- profil automatique */
+		/** profil actuellement lié et noms de profils existants (pour le dialogue de génération) */
+		async profileInfo(deviceId) {
+			const [linked, names] = await Promise.all([hub.linkedProfileInfo(deviceId), hub.listProfileNames().catch(() => [])]);
+			return { current: linked.name, auto: linked.auto, intervals: linked.intervals, names };
+		},
+
+		/**
+		 * Génère un profil à partir des objets lus de l'automate, le lie à l'automate (option)
+		 * et démarre la supervision (option). Renvoie { name, total, supervised }.
+		 */
+		async generateProfile(deviceId, { name, intervals, link = true, startMonitoring = false, onProgress } = {}) {
+			const device = store.device(deviceId);
+			if (!device) throw new Error("Automate introuvable");
+			if (!state.points[deviceId]) await store.loadPoints(deviceId);
+			const plan = buildProfilePlan(state.points[deviceId] || [], { intervals });
+			if (!plan.total) throw new Error("Aucun objet BACnet exploitable : lisez d'abord les objets de l'automate");
+			await hub.generateProfile(ctx, device, plan, { name, link, intervals, onProgress });
+			if (link) await store.loadPointSupervision(deviceId);
+			if (link) {
+				await store.loadMonitoring([deviceId]);
+				if (startMonitoring) await store.monitorAction("start", [deviceId]);
+			}
+			store.notify(`Profil « ${name} » créé : ${plan.total} objets, dont ${plan.supervised} supervisés${link ? ", lié à « " + (device.name || device.deviceId) + " »" : ""}`);
+			return { name, total: plan.total, supervised: plan.supervised };
+		},
+
+		/** profils existants : [{ id, name, auto, intervals, shared, owner }] */
+		listProfiles() {
+			return hub.listProfiles();
+		},
+
+		/** supervision d'un profil pour l'éditeur (profil lié, ou `profileId`) : { profile, points } */
+		readProfileSupervision(deviceId, profileId) {
+			return hub.loadPointSupervision(deviceId, profileId);
+		},
+
+		/**
+		 * Éditeur de profil : enregistre les fréquences choisies point par point et lie le profil à l'automate
+		 * s'il ne l'est pas déjà.
+		 * - profileId : profil existant (modifié ; objets manquants ajoutés) ;
+		 * - sinon : nouveau profil `name`, créé à partir des points de l'automate.
+		 * `settings` : { `${typeId}_${instance}`: "family" | "COV" | 0 | ms } ; `intervals` : intervalles par famille.
+		 */
+		async saveProfile(deviceId, { profileId, name, settings, intervals, startMonitoring = false, timeSeries, onProgress } = {}) {
+			const device = store.device(deviceId);
+			if (!device) throw new Error("Automate introuvable");
+			if (!state.points[deviceId]) await store.loadPoints(deviceId);
+			const points = state.points[deviceId] || [];
+			const plan = buildProfilePlan(points, { intervals, overrides: settings });
+			if (!plan.total) throw new Error("Aucun objet BACnet exploitable : lisez d'abord les objets de l'automate");
+			const entries = [];
+			for (const g of plan.groups) for (const item of g.items) entries.push({ typeId: item.typeId, instance: item.instance, name: item.name, value: settings[`${item.typeId}_${item.instance}`] });
+			const result = await hub.saveProfile(ctx, device, { profileId, name, plan, entries, intervals, onProgress });
+			await store.loadPointSupervision(deviceId);
+			await store.loadMonitoring([deviceId]);
+			if (startMonitoring) await store.monitorAction("start", [deviceId], timeSeries);
+			const label = device.name || device.deviceId;
+			const what = result.created ? `Profil « ${name} » créé` : `Profil mis à jour (${result.changed} point(s) modifié(s)${result.added ? `, ${result.added} ajouté(s)` : ""})`;
+			store.notify(`${what}${result.linked ? ` et lié à « ${label} »` : ""} : ${plan.supervised} point(s) supervisé(s) sur ${plan.total}`);
+			return Object.assign(result, { supervised: plan.supervised, total: plan.total });
+		},
+
+		/* ------------------------------------------- supervision point par point */
+		pointKey(point) {
+			return `${point.typeId}_${point.instance}`;
+		},
+
+		async loadPointSupervision(deviceId) {
+			const previous = state.supervision[deviceId];
+			Vue.set(state.supervision, deviceId, Object.assign({ profile: null, points: {} }, previous, { loading: true, error: "" }));
+			try {
+				const data = await hub.loadPointSupervision(deviceId);
+				Vue.set(state.supervision, deviceId, Object.assign({ loading: false, error: "" }, data));
+			} catch (e) {
+				console.error(e);
+				Vue.set(state.supervision, deviceId, { loading: false, error: e.message || String(e), profile: null, points: {} });
+			}
+			return state.supervision[deviceId];
+		},
+
+		/**
+		 * Règle la fréquence de supervision de points (ids de points) : "family", "COV", 0 (non supervisé) ou ms.
+		 * L'organ relance la supervision de l'automate avec le profil modifié.
+		 */
+		async setPointSupervision(deviceId, pointIds, value) {
+			const keys = pointIds.map((id) => store.point(id)).filter(Boolean).map((p) => store.pointKey(p));
+			const sup = state.supervision[deviceId];
+			const previous = {};
+			// affichage immédiat ; l'écriture dans le profil suit
+			if (sup && sup.profile) {
+				const intervals = sup.profile.intervals || {};
+				for (const key of keys) {
+					const current = sup.points[key];
+					if (!current) continue;
+					previous[key] = current;
+					const def = PROFILE_OBJECT_TYPES[key.split("_")[0]];
+					const family = value === "family";
+					Vue.set(sup.points, key, {
+						interval: intervalKey(family ? def && intervals[def.category] : value),
+						override: sup.profile.auto ? (family ? "" : intervalKey(value)) : current.override,
+						absent: current.absent,
+					});
+				}
+			}
+			let result;
+			try {
+				result = await hub.setPointSupervision(deviceId, keys, value);
+			} catch (e) {
+				if (sup) for (const [key, entry] of Object.entries(previous)) Vue.set(sup.points, key, entry);
+				throw e;
+			}
+			// état réel renvoyé par l'écriture (pas de relecture complète du profil)
+			if (result.points && state.supervision[deviceId]) for (const [key, entry] of Object.entries(result.points)) Vue.set(state.supervision[deviceId].points, key, entry);
+			else await store.loadPointSupervision(deviceId);
+			if (pointIds.length > 1 || result.missing) {
+				store.notify(`${result.changed} point(s) modifié(s)${result.missing ? `, ${result.missing} absent(s) du profil` : ""}`, !!result.missing && !result.changed);
+			}
+			return result;
+		},
+
+		/** change les intervalles du profil automatique de l'automate ; renvoie { moved, total } */
+		async updateProfileIntervals(deviceId, intervals, onProgress) {
+			const device = store.device(deviceId);
+			const result = await hub.updateProfileIntervals(deviceId, intervals, onProgress);
+			await store.loadPointSupervision(deviceId);
+			store.notify(`Profil de « ${(device && device.name) || deviceId} » mis à jour : ${result.moved} objet(s) changé(s) d'intervalle`);
+			return result;
+		},
+
+		/**
+		 * `option` : historique pour start / restart / timeSeries, { kind, enabled } pour « indicator »
+		 * (indicateurs de communication BACnet ou de ping, réglés automate par automate).
+		 */
+		async monitorAction(action, deviceIds, option) {
+			const timeSeries = action === "indicator" ? undefined : option;
+			let failed = 0;
+			let lastError = "";
+			for (const id of deviceIds) {
+				const device = store.device(id);
+				const m = state.monitoring[id];
+				if (!device || !m) continue;
+				m.busy = true;
+				try {
+					let next;
+					if (action === "start") next = await hub.startMonitoring(ctx, device, timeSeries || m.timeSeries);
+					else if (action === "stop") next = hub.stopMonitoring(device);
+					else if (action === "restart") {
+						hub.stopMonitoring(device);
+						await new Promise((r) => setTimeout(r, 1500)); // laisse l'organ arrêter le listener
+						next = await hub.startMonitoring(ctx, device, timeSeries || m.timeSeries);
+					} else if (action === "timeSeries") next = hub.setTimeSeries(device, timeSeries);
+					else if (action === "indicator") next = hub.setIndicator(device, option.kind, option.enabled);
+					Object.assign(m, next);
+				} catch (e) {
+					failed++;
+					lastError = e.message;
+					if (deviceIds.length === 1) store.notify(e.message, true);
+				} finally {
+					m.busy = false;
+				}
+			}
+			if (failed && deviceIds.length > 1) {
+				const why = action === "indicator" ? "supervision jamais démarrée" : "profil de supervision manquant";
+				store.notify(`${failed} automate(s) ignoré(s) : ${why}`, true);
+			}
+			if (action === "indicator" && failed < deviceIds.length) {
+				const label = option.kind === "ping" ? "Ping réseau" : "Communication BACnet";
+				const n = deviceIds.length - failed;
+				store.notify(`Indicateurs « ${label} » ${option.enabled ? "activés" : "désactivés"} sur ${n} automate(s) : l'organ applique le changement sans redémarrer`);
+			}
+			return lastError;
+		},
+
+		/* ------------------------------------------------------- découverte */
+		async discover(network) {
+			await store.resetDiscovery();
+			Object.assign(state.discovery, { state: DISCOVER.discovering, devices: [], message: "Recherche des automates par l'organ…", startedAt: Date.now(), network: network.name });
+			const token = {};
+			discoveryToken = token;
+			let current = null;
+			current = await hub.startDiscovery(ctx, network, async (s) => {
+				if (discoveryToken !== token) return; // résultat d'une découverte précédente
+				state.discovery.state = s;
+				if (s === DISCOVER.discovered && current) {
+					const list = await current.getDevices();
+					state.discovery.devices = (list || []).map((d, i) => Object.assign({ _key: `${d.address}|${d.deviceId}|${i}` }, d));
+					const secs = ((Date.now() - state.discovery.startedAt) / 1000).toFixed(1);
+					state.discovery.message = `${state.discovery.devices.length} automate(s) trouvé(s) en ${secs} s`;
+				} else if (s === DISCOVER.timeout) state.discovery.message = "Aucun automate n'a répondu.";
+				else if (s === DISCOVER.error) state.discovery.message = "L'organ a signalé une erreur.";
+				else if (s === DISCOVER.creating) state.discovery.message = "Création des automates dans le graphe…";
+				else if (s === DISCOVER.created) {
+					state.discovery.message = "Automates créés dans Spinal.";
+					await store.run(() => store.loadInventory());
+				}
+			});
+			discovery = current;
+		},
+
+		async createDevices(devices) {
+			if (!discovery) throw new Error("Aucune découverte en cours");
+			await discovery.create(devices.map(({ _key, ...d }) => d));
+		},
+
+		cancelDiscovery() {
+			if (discovery) discovery.cancel();
+			state.discovery.state = DISCOVER.cancelled;
+			state.discovery.message = "Découverte annulée.";
+		},
+
+		async resetDiscovery() {
+			const previous = discovery;
+			discovery = null;
+			discoveryToken = null;
+			if (previous) await previous.dispose();
+			Object.assign(state.discovery, { state: DISCOVER.initial, devices: [], message: "", startedAt: 0 });
+		},
+
+		async restartOrgan() {
+			await hub.restartOrgan(state.organ.id);
+			store.notify("Redémarrage demandé à l'organ");
+		},
+
+		dispose() {
+			session++;
+			unwatch.forEach((fn) => fn());
+			unwatch = [];
+			if (discovery) discovery.dispose();
+			discovery = null;
 		},
 	};
 
 	return store;
 }
 
-/* ------------------------------ formatage ------------------------------ */
-const UNIT_SHORT = {
-	"degrees celsius": "°C",
-	percent: "%",
-	pascals: "Pa",
-	kilopascals: "kPa",
-	"cubic meters per hour": "m³/h",
-	kilowatts: "kW",
-	"kilowatt hours": "kWh",
-	volts: "V",
-	amperes: "A",
-	watts: "W",
-	"parts per million": "ppm",
-	hertz: "Hz",
-	"liters per second": "l/s",
-	"percent relative humidity": "%HR",
-};
-export const unitShort = (u) => UNIT_SHORT[u] || u || "";
-
-export function fmtValue(v, units) {
-	if (v === undefined || v === null) return "—";
-	if (typeof v === "boolean") return v ? "ACTIF" : "INACTIF";
-	if (typeof v === "number") return (Math.round(v * 100) / 100).toLocaleString("fr-FR") + (units ? " " + unitShort(units) : "");
-	return String(v);
-}
-
-export function ago(t) {
-	if (!t) return "—";
-	const s = Math.round((Date.now() - t) / 1000);
-	if (s < 60) return s + " s";
-	if (s < 3600) return Math.round(s / 60) + " min";
-	return new Date(t).toLocaleTimeString("fr-FR");
-}
-
-export function pointIssues(p) {
-	const t = [];
-	if (p.readError) t.push(["crit", "illisible"]);
-	if ((p.statusFlags && p.statusFlags.fault) || (p.reliability && p.reliability !== "no_fault_detected")) t.push(["crit", "défaut"]);
-	if (p.outOfService || (p.statusFlags && p.statusFlags.outOfService)) t.push(["warn", "hors service"]);
-	if (p.statusFlags && p.statusFlags.overridden) t.push(["warn", "forcé"]);
-	if ((p.statusFlags && p.statusFlags.inAlarm) || (p.eventState && p.eventState !== "normal")) t.push(["warn", "alarme"]);
-	return t;
-}
-
-export function sparkPath(history, w = 108, h = 22) {
-	const pts = (history || []).filter((x) => typeof x.v === "number" || typeof x.v === "boolean").slice(-40);
-	if (pts.length < 2) return "";
-	const vs = pts.map((x) => +x.v);
-	const min = Math.min(...vs);
-	const r = Math.max(...vs) - min || 1;
-	return vs.map((v, i) => `${i ? "L" : "M"}${((i / (vs.length - 1)) * w + 1).toFixed(1)},${(h - ((v - min) / r) * (h - 2)).toFixed(1)}`).join("");
-}
+export { DISCOVER };

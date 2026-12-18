@@ -1,93 +1,124 @@
 <template>
   <div class="bxa-tab bxa-discover">
     <div class="bxa-discover-grid">
-      <!-- paramètres de découverte -->
+      <!-- paramètres -->
       <aside class="bxa-card bxa-scroll">
-        <h4>Méthode</h4>
+        <label class="bxa-label">Réseau Spinal
+          <input class="bxa-input" v-model.trim="form.name" list="bxa-networks" placeholder="ex. GTB bâtiment A" />
+          <datalist id="bxa-networks"><option v-for="n in state.networks" :key="n.id" :value="n.name"></option></datalist>
+          <span class="bxa-small" :class="existingNetwork ? 'bxa-info-text' : 'bxa-muted'">
+            {{ existingNetwork ? `Réseau existant (${existingNetwork.devices} automate(s)) : les nouveaux y seront ajoutés` : "Un nouveau réseau sera créé" }}
+          </span>
+        </label>
+
+        <h4 class="bxa-mt">Méthode</h4>
         <div class="bxa-methods">
-          <label v-for="m in METHODS" :key="m.id" :class="{ on: methods.includes(m.id) }">
-            <input type="checkbox" :value="m.id" v-model="methods" />
+          <label v-for="m in METHODS" :key="m.id" :class="{ on: form.mode === m.id }">
+            <input type="radio" :value="m.id" v-model="form.mode" />
             <span><b>{{ m.label }}</b><small>{{ m.hint }}</small></span>
           </label>
         </div>
-        <label class="bxa-label">Cibles IP <span class="bxa-muted">liste, plage ou CIDR</span>
-          <textarea rows="3" v-model="targets" placeholder="192.168.1.10, 192.168.1.20-40, 10.0.5.0/24"></textarea>
-        </label>
-        <div class="bxa-two">
-          <label class="bxa-label">Instance min<input class="bxa-input" type="number" v-model="lowLimit" placeholder="0" /></label>
-          <label class="bxa-label">Instance max<input class="bxa-input" type="number" v-model="highLimit" placeholder="4194302" /></label>
+
+        <div class="bxa-import">
+          <md-button class="md-dense" :disabled="importing || discovering" @click="$refs.excel.click()">
+            <md-icon>file_upload</md-icon> {{ importing ? "Lecture…" : "Importer un fichier Excel" }}
+          </md-button>
+          <span class="bxa-small bxa-muted">.xlsx avec les colonnes « Address » et « Device ID » (Port et BBMD facultatifs)</span>
+          <input ref="excel" type="file" hidden :accept="EXCEL_ACCEPT" @change="onFile" />
         </div>
+        <div class="bxa-small bxa-info-text" v-if="imported">{{ imported }}</div>
+
+        <template v-if="form.mode === 'unicast'">
+          <label class="bxa-label">Cibles <span class="bxa-muted">une par ligne — IP[:port] [deviceId]</span>
+            <textarea rows="6" v-model="form.targets" :placeholder="TARGETS_HINT"
+                      :class="{ 'bxa-drop': dragging }"
+                      @dragover.prevent="dragging = true" @dragleave="dragging = false" @drop.prevent="onDrop"></textarea>
+          </label>
+          <div class="bxa-small" :class="parsed.targets.length ? 'bxa-muted' : 'bxa-error'">
+            {{ parsed.targets.length }} cible(s)<span v-if="bbmdCount"> dont {{ bbmdCount }} BBMD</span>
+          </div>
+          <ul class="bxa-errors" v-if="parsed.errors.length">
+            <li v-for="(e, i) in parsed.errors.slice(0, 5)" :key="i">{{ e }}</li>
+          </ul>
+        </template>
+
         <details>
-          <summary class="bxa-muted">Options avancées</summary>
-          <label class="bxa-label">Attente max (ms)<input class="bxa-input" type="number" v-model="maxWaitMs" /></label>
-          <label class="bxa-label">Arrêt après silence de (ms)<input class="bxa-input" type="number" v-model="quietMs" /></label>
-          <label class="bxa-label">Découper le broadcast par tranches de<input class="bxa-input" type="number" v-model="rangeSplit" placeholder="ex. 10000" /></label>
-          <label class="bxa-check"><input type="checkbox" v-model="globalBroadcast" /> Who-Is global (DNET 65535)</label>
+          <summary>Options du client BACnet</summary>
+          <label class="bxa-label">Interface réseau <span class="bxa-muted">vide = toutes</span>
+            <input class="bxa-input" v-model.trim="form.interface" placeholder="ex. eth0 ou 192.168.1.5" />
+          </label>
+          <div class="bxa-two">
+            <label class="bxa-label">Port UDP<input class="bxa-input" type="number" v-model="form.port" /></label>
+            <label class="bxa-label">Timeout APDU (ms)<input class="bxa-input" type="number" v-model="form.apduTimeout" /></label>
+          </div>
+          <label class="bxa-label" v-if="form.mode === 'broadcast'">Adresse de broadcast
+            <input class="bxa-input" v-model.trim="form.address" />
+          </label>
         </details>
 
         <div class="bxa-row bxa-mt">
-          <md-button class="md-raised md-primary" :disabled="state.discovering" @click="discover">
-            <md-icon>wifi_tethering</md-icon> {{ state.discovering ? "Découverte…" : "Découvrir" }}
+          <md-button class="md-raised md-primary" :disabled="!canDiscover" @click="discover">
+            <md-icon>wifi_tethering</md-icon> {{ discovering ? "Découverte…" : "Découvrir" }}
           </md-button>
-          <md-button v-if="state.discovering" class="md-accent" @click="stop">Arrêter</md-button>
+          <md-button v-if="discovering" class="md-accent" @click="store.cancelDiscovery()">Arrêter</md-button>
         </div>
-        <div class="bxa-progress" v-if="state.discovering"><div :style="{ width: (state.discoveryProgress || 30) + '%' }"></div></div>
-        <p class="bxa-muted">{{ state.discoveryMsg }}</p>
-
-        <h4 class="bxa-mt">Ajout manuel</h4>
-        <div class="bxa-two">
-          <label class="bxa-label">IP[:port]<input class="bxa-input" v-model="manual.address" placeholder="192.168.1.50" /></label>
-          <label class="bxa-label">Device ID<input class="bxa-input" type="number" v-model="manual.deviceId" placeholder="option." /></label>
-        </div>
-        <label class="bxa-label">Réseau MS/TP routé <span class="bxa-muted">DNET:MAC</span>
-          <input class="bxa-input" v-model="manual.sadr" placeholder="ex. 2001:12" />
-        </label>
-        <md-button class="md-dense" :disabled="!manual.address" @click="addManual"><md-icon>add</md-icon> Ajouter</md-button>
+        <p class="bxa-small bxa-muted" v-if="!form.name">Donnez un nom de réseau pour lancer la découverte.</p>
       </aside>
 
-      <!-- automates -->
+      <!-- résultats -->
       <section class="bxa-devices">
-        <div class="bxa-toolbar">
-          <input class="bxa-input bxa-search" type="search" v-model="filter" placeholder="Filtrer (nom, IP, ID, constructeur)…" />
-          <md-button class="md-dense" :disabled="!state.devices.length || scanningAll" @click="scanAll">
-            <md-icon>playlist_add_check</md-icon> {{ scanningAll ? "Inventaire…" : "Inventorier tout" }}
-          </md-button>
+        <div class="bxa-status" :class="statusClass">
+          <md-icon>{{ statusIcon }}</md-icon>
+          <span>{{ d.message || "Choisissez une méthode puis « Découvrir ». La découverte est réalisée par l'organ sur son réseau." }}</span>
+          <span class="bxa-spacer"></span>
+          <span class="bxa-muted" v-if="discovering">{{ elapsed }} s</span>
+          <md-button class="md-dense" v-if="d.state === STATES.created" @click="$emit('go', 'inventory')">Voir l'inventaire →</md-button>
+          <md-button class="md-dense" v-if="finished" @click="store.resetDiscovery()">Effacer</md-button>
         </div>
-        <div class="bxa-table-wrap">
-          <table class="bxa-table">
-            <thead>
-              <tr><th>ID</th><th>Nom</th><th>Adresse</th><th>Constructeur / modèle</th><th>Services</th><th>Comm.</th><th class="num">Points</th><th></th></tr>
-            </thead>
-            <tbody>
-              <tr v-for="d in filtered" :key="d.key">
-                <td class="num"><b>{{ d.deviceId }}</b></td>
-                <td>
-                  {{ d.name }} <span class="bxa-tag crit" v-if="d.enrichError" :title="d.enrichError">injoignable</span>
-                  <br /><small>{{ d.location || d.description }}</small>
-                </td>
-                <td>{{ d.address }}{{ d.port ? ":" + d.port : "" }}<br v-if="d.sadr" /><small v-if="d.sadr">MS/TP {{ d.sadr.net }}:{{ (d.sadr.adr || []).join(".") }}</small></td>
-                <td>{{ d.vendorName || (d.vendorId != null ? "#" + d.vendorId : "") }}<br /><small>{{ d.modelName }} {{ d.firmwareRevision }}</small></td>
-                <td>
-                  <span class="bxa-tag ok" v-if="d.supportsRpm">RPM</span>
-                  <span class="bxa-tag warn" v-else-if="d.enriched" title="ReadPropertyMultiple non supporté">RP</span>
-                  <span class="bxa-tag ok" v-if="d.supportsCov">COV</span>
-                  <span class="bxa-tag" v-else-if="d.supportsCov === false">pas de COV</span>
-                  <span class="bxa-tag warn" v-if="isMute(d)" title="Ne répond pas au Who-Is">muet</span>
-                </td>
-                <td><span class="bxa-pill" :class="comm(d).cls" :title="comm(d).title">{{ comm(d).label }}</span></td>
-                <td class="num">
-                  <span v-if="state.scanProgress[d.key]">{{ state.scanProgress[d.key].done }}/{{ state.scanProgress[d.key].total }}</span>
-                  <span v-else>{{ d.points == null ? "—" : d.points }}</span>
-                </td>
-                <td class="num">
-                  <button class="bxa-link" @click="$emit('open-points', d.key)">Points →</button>
-                  <md-button class="md-icon-button md-dense" title="Relire les informations" @click="refresh(d)"><md-icon>refresh</md-icon></md-button>
-                  <md-button class="md-icon-button md-dense" title="Retirer du projet" @click="remove(d)"><md-icon>close</md-icon></md-button>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-          <div class="bxa-empty" v-if="!state.devices.length">Aucun automate. Choisissez une méthode puis « Découvrir ».</div>
+        <div class="bxa-progress" v-if="discovering || d.state === STATES.creating"><div class="bxa-indeterminate"></div></div>
+
+        <template v-if="d.devices.length">
+          <div class="bxa-toolbar">
+            <input class="bxa-input bxa-search" type="search" v-model="filter" placeholder="Filtrer (nom, IP, ID)…" />
+            <label class="bxa-check"><input type="checkbox" v-model="hideKnown" /> Masquer ceux déjà dans Spinal ({{ knownCount }})</label>
+          </div>
+
+          <div class="bxa-table-wrap">
+            <table class="bxa-table">
+              <thead>
+                <tr>
+                  <th><input type="checkbox" :checked="allChecked" :disabled="!creatable" @change="toggleAll($event.target.checked)" /></th>
+                  <th class="num">Device ID</th><th>Nom</th><th>Adresse</th><th>Constructeur</th><th>Spinal</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="x in filtered" :key="x._key" :class="{ sel: selected.includes(x._key), dim: !!known(x) }">
+                  <td><input type="checkbox" :value="x._key" v-model="selected" :disabled="!creatable" /></td>
+                  <td class="num"><b>{{ x.deviceId }}</b></td>
+                  <td>{{ x.name || "(sans nom)" }}<br v-if="x.description" /><small>{{ x.description }}</small></td>
+                  <td>{{ x.address }}<br v-if="sadr(x)" /><small v-if="sadr(x)">MS/TP {{ sadr(x) }}</small></td>
+                  <td>{{ x.vendorId != null ? "#" + x.vendorId : "" }}</td>
+                  <td>
+                    <span class="bxa-tag info" v-if="known(x)" :title="'Réseau ' + known(x)">déjà dans {{ known(x) }}</span>
+                    <span class="bxa-tag ok" v-else>nouveau</span>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="bxa-toolbar bxa-selbar">
+            <span class="bxa-muted">{{ selected.length }} / {{ d.devices.length }} sélectionné(s)</span>
+            <span class="bxa-spacer"></span>
+            <md-button class="md-raised md-primary md-dense" :disabled="!selected.length || !creatable" @click="create">
+              <md-icon>device_hub</md-icon> Créer dans « {{ d.network }} »
+            </md-button>
+          </div>
+        </template>
+
+        <div class="bxa-empty" v-else-if="!discovering">
+          <md-icon class="md-size-2x">router</md-icon>
+          <p>Les automates trouvés s'afficheront ici.<br />Ceux déjà présents dans le graphe sont signalés et désélectionnés.</p>
         </div>
       </section>
     </div>
@@ -95,139 +126,213 @@
 </template>
 
 <script>
+import spinalExcelManager from "spinal-env-viewer-plugin-excel-manager-service";
+import { parseTargets, excelToTargetLines, DISCOVER } from "./store";
+
+const TARGETS_HINT = "192.168.1.10\n192.168.1.11:47809  1001\n192.168.1.20-40\n10.0.5.0/24\nbbmd 10.0.0.1";
+
 export default {
   name: "DiscoverTab",
   props: { store: { type: Object, required: true } },
   data() {
+    this.STATES = DISCOVER;
+    this.TARGETS_HINT = TARGETS_HINT;
+    this.EXCEL_ACCEPT = ".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
     this.METHODS = [
-      { id: "broadcast", label: "Broadcast", hint: "Who-Is global, rapide" },
-      { id: "unicast", label: "Unicast", hint: "Who-Is ciblé par IP" },
-      { id: "probe", label: "ReadProperty", hint: "Automates muets au Who-Is" },
-      { id: "bbmd", label: "Via BBMD", hint: "Autre sous-réseau" },
+      { id: "broadcast", label: "Broadcast", hint: "Who-Is sur le sous-réseau de l'organ" },
+      { id: "unicast", label: "Liste d'adresses", hint: "Who-Is ciblé : IP, plages, BBMD" },
     ];
+    const ctx = this.store.params();
     return {
       state: this.store.state,
-      methods: ["broadcast"],
-      targets: "",
-      lowLimit: "",
-      highLimit: "",
-      maxWaitMs: 10000,
-      quietMs: 1500,
-      rangeSplit: "",
-      globalBroadcast: false,
+      form: {
+        name: (ctx.networkInfo && ctx.networkInfo.name) || "",
+        mode: "broadcast",
+        targets: "",
+        interface: "",
+        port: "47808",
+        apduTimeout: "3000",
+        address: "255.255.255.255",
+      },
       filter: "",
-      scanningAll: false,
-      manual: { address: "", deviceId: "", sadr: "" },
+      hideKnown: false,
+      selected: [],
+      now: Date.now(),
+      importing: false,
+      imported: "",
+      dragging: false,
     };
   },
   computed: {
+    d() {
+      return this.state.discovery;
+    },
+    discovering() {
+      return this.d.state === DISCOVER.discovering;
+    },
+    finished() {
+      return [DISCOVER.discovered, DISCOVER.created, DISCOVER.timeout, DISCOVER.error, DISCOVER.cancelled].includes(this.d.state);
+    },
+    creatable() {
+      return this.d.state === DISCOVER.discovered;
+    },
+    parsed() {
+      return parseTargets(this.form.targets);
+    },
+    bbmdCount() {
+      return this.parsed.targets.filter((t) => t.process === "bbmd").length;
+    },
+    existingNetwork() {
+      const name = this.form.name.toLowerCase();
+      return this.state.networks.find((n) => n.name.toLowerCase() === name);
+    },
+    canDiscover() {
+      if (this.discovering || this.d.state === DISCOVER.creating || !this.form.name) return false;
+      return this.form.mode === "broadcast" || this.parsed.targets.length > 0;
+    },
+    knownIndex() {
+      const map = new Map();
+      for (const x of this.state.devices) map.set(Number(x.deviceId), x.networkName);
+      return map;
+    },
+    knownCount() {
+      return this.d.devices.filter((x) => this.known(x)).length;
+    },
     filtered() {
       const f = this.filter.toLowerCase();
-      return [...this.state.devices]
+      return [...this.d.devices]
         .sort((a, b) => a.deviceId - b.deviceId)
-        .filter((d) => !f || [d.name, d.address, d.deviceId, d.vendorName, d.modelName].join(" ").toLowerCase().includes(f));
+        .filter((x) => !this.hideKnown || !this.known(x))
+        .filter((x) => !f || [x.name, x.address, x.deviceId, x.description].join(" ").toLowerCase().includes(f));
+    },
+    allChecked() {
+      return this.filtered.length > 0 && this.filtered.every((x) => this.selected.includes(x._key));
+    },
+    elapsed() {
+      return this.d.startedAt ? Math.max(0, Math.round((this.now - this.d.startedAt) / 1000)) : 0;
+    },
+    statusClass() {
+      if (this.d.state === DISCOVER.created || (this.d.state === DISCOVER.discovered && this.d.devices.length)) return "ok";
+      if ([DISCOVER.timeout, DISCOVER.cancelled].includes(this.d.state)) return "warn";
+      if (this.d.state === DISCOVER.error) return "crit";
+      return "";
+    },
+    statusIcon() {
+      return { ok: "check_circle", warn: "warning", crit: "error" }[this.statusClass] || (this.discovering ? "wifi_tethering" : "info");
     },
   },
+  watch: {
+    // l'onglet est créé avant l'ouverture du panneau : on reprend le réseau sélectionné à chaque ouverture
+    "state.loading"(loading) {
+      const ctx = this.store.params();
+      if (loading || this.prefilledFor === ctx) return;
+      this.prefilledFor = ctx;
+      if (ctx.networkInfo && ctx.networkInfo.name) this.form.name = ctx.networkInfo.name;
+    },
+    // par défaut on ne sélectionne que les automates absents du graphe
+    "d.devices"(list) {
+      this.selected = list.filter((x) => !this.known(x)).map((x) => x._key);
+    },
+    discovering: {
+      immediate: true,
+      handler(on) {
+        clearInterval(this.timer);
+        if (on) this.timer = setInterval(() => (this.now = Date.now()), 1000);
+      },
+    },
+  },
+  beforeDestroy() {
+    clearInterval(this.timer);
+  },
   methods: {
-    num(v) {
-      return v === "" || v === null || v === undefined ? undefined : Number(v);
+    known(x) {
+      return this.knownIndex.get(Number(x.deviceId));
     },
-    isMute(d) {
-      return Array.isArray(d.foundBy) && d.foundBy.length > 0 && d.foundBy.every((m) => m === "probe" || m === "manual");
+    sadr(x) {
+      const s = x.SADR || x.sadr;
+      if (!s || typeof s !== "object") return "";
+      return `${s.net}:${Array.isArray(s.adr) ? s.adr.join(".") : s.adr}`;
     },
-    comm(d) {
-      const s = d.stats;
-      if (!s || !s.requests) return { cls: "", label: "—", title: "" };
-      const rate = s.success / s.requests;
-      return {
-        cls: rate > 0.97 ? "ok" : rate > 0.8 ? "warn" : "crit",
-        label: `${Math.round(rate * 100)} %${s.p50 != null ? " · " + s.p50 + " ms" : ""}`,
-        title: `${s.requests} requêtes, ${s.timeouts} timeouts`,
+    toggleAll(on) {
+      const keys = this.filtered.map((x) => x._key);
+      this.selected = on ? Array.from(new Set(this.selected.concat(keys))) : this.selected.filter((k) => !keys.includes(k));
+    },
+    discover() {
+      const broadcast = this.form.mode === "broadcast";
+      const network = {
+        name: this.form.name,
+        discoveryMode: broadcast ? "broadcast" : "unicast",
+        useBroadcast: broadcast,
+        interface: this.form.interface,
+        port: String(this.form.port || "47808"),
+        apduTimeout: String(this.form.apduTimeout || "3000"),
+        address: broadcast ? this.form.address || "255.255.255.255" : "255.255.255.255",
+        ips: broadcast ? [] : this.parsed.targets.map((t, id) => Object.assign({ id }, t)),
       };
+      this.now = Date.now();
+      this.store.run(() => this.store.discover(network));
     },
-    async discover() {
-      const store = this.store;
-      if (!this.methods.length) return store.notify("Choisissez au moins une méthode", true);
-      this.state.discovering = true;
-      this.state.discoveryProgress = null;
-      this.state.discoveryMsg = "Recherche des automates…";
-      const t0 = Date.now();
-      await store.run(async () => {
-        const list = await store.api("POST", "/api/discover", {
-          method: this.methods,
-          targets: this.targets.trim() || undefined,
-          lowLimit: this.num(this.lowLimit),
-          highLimit: this.num(this.highLimit),
-          maxWaitMs: this.num(this.maxWaitMs),
-          quietMs: this.num(this.quietMs),
-          rangeSplit: this.num(this.rangeSplit),
-          globalBroadcast: this.globalBroadcast,
-        });
-        this.state.discoveryMsg = `${list.length} automate(s) trouvé(s) en ${((Date.now() - t0) / 1000).toFixed(1)} s.`;
-      });
-      this.state.discovering = false;
-      await store.run(() => store.loadDevices());
+    onFile(event) {
+      const file = event.target.files && event.target.files[0];
+      event.target.value = ""; // permet de réimporter le même fichier
+      if (file) this.importExcel(file);
     },
-    stop() {
-      this.store.run(() => this.store.api("POST", "/api/discover/stop"));
+    onDrop(event) {
+      this.dragging = false;
+      const file = event.dataTransfer && event.dataTransfer.files[0];
+      if (file) this.importExcel(file);
     },
-    async addManual() {
-      const store = this.store;
-      await store.run(async () => {
-        let sadr = null;
-        if (this.manual.sadr.trim()) {
-          const [net, mac] = this.manual.sadr.trim().split(":");
-          sadr = { net: Number(net), adr: String(mac || "").split(".").map(Number) };
+    async importExcel(file) {
+      if (!/\.xlsx$/i.test(file.name)) {
+        this.store.notify(`« ${file.name} » : seul le format .xlsx est pris en charge`, true);
+        return;
+      }
+      this.importing = true;
+      this.imported = "";
+      try {
+        const sheets = await spinalExcelManager.convertExcelToJson(file);
+        const { lines, used, ignored } = excelToTargetLines(sheets);
+        if (!lines.length) {
+          this.store.notify(`« ${file.name} » : aucune colonne « Address » trouvée`, true);
+          return;
         }
-        const d = await store.api("POST", "/api/devices", { address: this.manual.address.trim(), deviceId: this.manual.deviceId, sadr });
-        store.notify(`Automate #${d.deviceId} ajouté`);
-        this.manual = { address: "", deviceId: "", sadr: "" };
-        await store.loadDevices();
-      });
+        this.form.mode = "unicast";
+        this.form.targets = lines.join("\n");
+        this.imported = `${lines.length} ligne(s) importée(s) de « ${file.name} » : ${used.join(", ")}` +
+          (ignored.length ? ` — feuille(s) ignorée(s) : ${ignored.join(", ")}` : "");
+      } catch (e) {
+        this.store.notify(`Lecture de « ${file.name} » impossible : ${e.message || e}`, true);
+      } finally {
+        this.importing = false;
+      }
     },
-    async scanAll() {
-      const store = this.store;
-      this.scanningAll = true;
-      await store.run(async () => {
-        const res = await store.api("POST", "/api/scan-all");
-        const errors = Object.values(res).filter((v) => typeof v === "string").length;
-        store.notify(`Inventaire terminé${errors ? ` — ${errors} automate(s) en erreur` : ""}`, errors > 0);
-        await store.loadDevices();
-        for (const d of this.state.devices) if (d.points) await store.loadPoints(d.key);
-      });
-      this.scanningAll = false;
-    },
-    refresh(d) {
-      const store = this.store;
-      store.run(async () => {
-        await store.api("POST", `/api/devices/${encodeURIComponent(d.key)}/refresh`);
-        await store.loadDevices();
-      });
-    },
-    remove(d) {
-      if (!confirm(`Retirer « ${d.name || d.deviceId} » du projet (et de la supervision) ?`)) return;
-      const store = this.store;
-      store.run(async () => {
-        await store.api("DELETE", `/api/devices/${encodeURIComponent(d.key)}`);
-        this.$delete(this.state.points, d.key);
-        await Promise.all([store.loadDevices(), store.loadMonitor()]);
-      });
+    create() {
+      const keys = new Set(this.selected);
+      const devices = this.d.devices.filter((x) => keys.has(x._key));
+      this.store.run(() => this.store.createDevices(devices));
     },
   },
 };
 </script>
 
 <style>
-.bxa-discover-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: 290px 1fr; gap: 10px; }
+.bxa-discover-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: 300px 1fr; gap: 10px; }
 .bxa-discover-grid > aside { min-height: 0; }
 .bxa-devices { display: flex; flex-direction: column; gap: 8px; min-width: 0; min-height: 0; }
-.bxa-methods { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 6px; }
+.bxa-methods { display: grid; grid-template-columns: 1fr; gap: 6px; margin-bottom: 6px; }
 .bxa-methods label { display: flex; gap: 6px; align-items: flex-start; padding: 6px; border: 1px solid var(--bxa-line); border-radius: 6px; cursor: pointer; }
 .bxa-methods label.on { border-color: var(--bxa-accent); background: rgba(68, 138, 255, 0.1); }
 .bxa-methods small { display: block; color: var(--bxa-muted); font-size: 11px; }
-.bxa-two { display: grid; grid-template-columns: 1fr 1fr; gap: 0 8px; }
-.bxa-check { display: flex; gap: 6px; align-items: center; margin: 6px 0; color: var(--bxa-muted); }
-.bxa-mt { margin-top: 12px !important; }
-.bxa details summary { cursor: pointer; margin: 6px 0; }
+.bxa-errors { margin: 4px 0; padding-left: 18px; color: var(--bxa-warn); font-size: 11px; }
+.bxa-info-text { color: var(--bxa-info); }
+.bxa-import { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; margin: 0 0 6px; }
+.bxa-import .md-button { margin: 0; }
+.bxa-discover textarea.bxa-drop { border-color: var(--bxa-accent); background: rgba(68, 138, 255, 0.08); }
+.bxa-status { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--bxa-line); border-radius: 6px; flex: 0 0 auto; }
+.bxa-status .md-button { margin: 0; }
+.bxa-status .md-icon { font-size: 20px !important; width: 20px; min-width: 20px; height: 20px; margin: 0; }
+.bxa-status.ok .md-icon { color: var(--bxa-ok); }
+.bxa-status.warn .md-icon { color: var(--bxa-warn); }
+.bxa-status.crit .md-icon { color: var(--bxa-crit); }
 @media (max-width: 860px) { .bxa-discover-grid { grid-template-columns: 1fr; overflow: auto; } }
 </style>
