@@ -2,6 +2,44 @@
 
 ## Non publié
 
+### Automates & points : supervision et profil de l'automate sur place
+- Bandeau de supervision sous le nom de l'automate :
+  - état, ▶ / ■, historique (menu : appliqué tout de suite si l'automate a déjà été supervisé, sinon au démarrage ; « Redémarrer » pendant la supervision) ;
+  - indicateurs BACnet et Ping, et lien vers son profil.
+  - Sans profil : « aucun profil · créer ».
+- Sous-onglets « Points » et « Profil ». « Profil » affiche l'éditeur de profil sur place, au lieu du tiroir. Après l'enregistrement : « Voir les points » ou « Modifier à nouveau ». Le bouton « Profil » de l'en-tête est retiré.
+- Liste des automates : un point de couleur indique la supervision (vert : en cours, gris : arrêtée, cercle orange : aucun profil).
+- L'onglet Supervision reste la vue d'ensemble de tous les automates. Son menu ⋯ ouvre toujours l'éditeur en tiroir.
+- Historique et indicateurs : libellés communs dans `prefs.js` (`timeSeriesShort`, `INDICATORS`).
+
+### Interface allégée et plus fluide
+- Supervision :
+  - Les cinq cartes de chiffres et la liste « Tous / Supervisés… » sont remplacées par une ligne de filtres-compteurs cliquables. Les filtres à 0 sont masqués.
+  - Les actions groupées n'apparaissent qu'avec des automates cochés : Démarrer, Arrêter, et « Plus » (Redémarrer, historique, indicateurs).
+  - « Tout démarrer » n'apparaît que s'il y a des automates à démarrer. Son menu ▾ choisit l'historique.
+  - Par ligne : ▶ ou ■ selon l'état, plus un menu ⋯ (profil, redémarrer, historique des indicateurs, historique). L'historique s'affiche en texte à côté de l'état.
+  - La colonne Réseau n'apparaît qu'avec plusieurs réseaux. Le journal des commandes n'apparaît qu'une fois une commande envoyée.
+- Automates & points :
+  - « Types à récupérer » passe dans le menu ▾ de « Récupérer les variables ».
+  - Le profil partagé est signalé par une icône avec une info-bulle, au lieu d'une ligne d'alerte. L'export CSV devient une icône.
+  - La fréquence de chaque point s'affiche en texte et devient une liste au survol.
+  - « Profil » n'apparaît qu'une fois les objets lus.
+- Commissioning : les boutons d'export n'apparaissent qu'une fois le rapport fait.
+- Fluidité de la table des points :
+  - Elle est dans son propre composant (`PointTable.vue`) : le défilement ne redessine plus tout l'onglet.
+  - Les lignes sont dessinées par paquets de 10, donc la plupart des crans de molette ne redessinent rien.
+  - Mesure sur 2 100 points : 4 à 10 ms par cran de molette en moyenne, contre 37 ms avant.
+- Nouveau composant `BxaMenu.vue` : menu déroulant en position fixe (jamais coupé par un tableau qui défile), fermé par Échap ou un clic à côté.
+
+### Découverte broadcast sur toutes les interfaces
+- « Adresse de broadcast » est vide par défaut : le Who-Is part sur toutes les interfaces réseau de la machine de l'organ (spinal-bacnet-service récent). Une interface ou une adresse saisie limite la découverte à celle-ci.
+
+### Ouverture depuis un sous-réseau, réseaux repliables
+- Ouvert depuis un sous-réseau, l'assistant n'affiche que lui et ses automates, dans tous les onglets (son nom est rappelé à côté de l'organ). Ouvert depuis l'organ, il affiche tous les réseaux, comme avant.
+- Dans ce cas, la découverte crée les automates dans ce sous-réseau (nom non modifiable) ; un automate déjà présent dans un autre réseau de l'organ reste signalé « déjà dans … ».
+- Automates & points : un clic sur le nom d'un réseau replie ou déplie ses automates. L'état est retenu d'une ouverture à l'autre ; une recherche affiche toujours les automates trouvés.
+- Test : `tools/tests/networkScope.test.js`.
+
 ### Supervision : indicateurs activés automate par automate
 - Nouvelle colonne « Indicateurs » : deux boutons par automate, « BACnet » (statut de communication, taux de réussite, temps de réponse, dernier échange) et « Ping » (joignabilité et temps de réponse ICMP). Un clic active ou désactive ; l'organ applique le changement sans redémarrer.
 - Action groupée « Indicateurs » dans la barre de sélection : activer ou désactiver une famille d'indicateurs sur les automates sélectionnés.

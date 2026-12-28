@@ -1,7 +1,7 @@
 <template>
   <div class="bxa-tab">
     <div class="bxa-toolbar">
-      <select class="bxa-inline" v-model="scope">
+      <select class="bxa-inline" v-if="!state.scope" v-model="scope">
         <option value="">Tous les réseaux</option>
         <option v-for="n in state.networks" :key="n.id" :value="n.id">{{ n.name }}</option>
       </select>
@@ -11,9 +11,11 @@
         <md-icon>assignment_turned_in</md-icon> {{ loading ? progressLabel : analysed ? "Réanalyser" : "Analyser" }}
       </md-button>
       <span class="bxa-spacer"></span>
-      <md-button class="md-dense" :disabled="!report" @click="print"><md-icon>print</md-icon> Rapport</md-button>
-      <md-button class="md-dense" :disabled="!report" @click="exportPoints"><md-icon>file_download</md-icon> Points</md-button>
-      <md-button class="md-dense" :disabled="!report" @click="exportFindings"><md-icon>file_download</md-icon> Constats</md-button>
+      <template v-if="report">
+        <md-button class="md-dense" @click="print"><md-icon>print</md-icon> Rapport</md-button>
+        <md-button class="md-dense" @click="exportPoints"><md-icon>file_download</md-icon> Points</md-button>
+        <md-button class="md-dense" @click="exportFindings"><md-icon>file_download</md-icon> Constats</md-button>
+      </template>
     </div>
     <div class="bxa-progress" v-if="loading"><div :style="{ width: progress + '%' }"></div></div>
 
@@ -191,7 +193,7 @@ export default {
 
     print() {
       const r = this.report;
-      const net = this.scope ? (this.state.networks.find((n) => n.id === this.scope) || {}).name : "tous les réseaux";
+      const net = this.scope ? (this.state.networks.find((n) => n.id === this.scope) || {}).name : this.state.scope ? this.state.scope.name : "tous les réseaux";
       const devices = this.devices();
       const rows = devices
         .map((d) => {

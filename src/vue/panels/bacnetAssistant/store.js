@@ -7,6 +7,8 @@
 import { buildProfilePlan, intervalKey, PROFILE_OBJECT_TYPES } from "./profilePlan";
 import Vue from "vue";
 import * as hub from "./hub";
+import { networksInScope, scopeOf } from "./networkScope";
+import { savedCollapsed, saveCollapsed } from "./prefs";
 import { objectType, SENSOR_TYPES } from "./bacnetTypes";
 
 // modules extraits, réexportés pour les composants qui importent depuis ./store
@@ -28,8 +30,12 @@ export function createStore() {
 		loading: false,
 		error: "",
 		organ: { id: "", name: "", type: "", attributes: [], canRestart: false },
-		networks: [],
-		devices: [],
+		opening: 0, // incrémenté une fois l'inventaire chargé : les onglets repartent de zéro à chaque ouverture
+		scope: null, // { id, name } du sous-réseau d'ouverture : seul affiché ; null = tout l'organ
+		networks: [], // réseaux affichés (portée)
+		devices: [], // automates affichés (portée)
+		knownDevices: [], // { deviceId, networkName } de tout l'organ : évite de recréer un automate d'un autre réseau
+		collapsed: {}, // network id -> true si ses automates sont repliés dans la liste
 		currentDevice: "",
 		pointsLoading: {},
 		points: {}, // device id -> point[]
@@ -105,8 +111,11 @@ export function createStore() {
 			ctx = params || {};
 			Object.assign(state, {
 				error: "",
+				scope: scopeOf(ctx.networkInfo),
 				networks: [],
 				devices: [],
+				knownDevices: [],
+				collapsed: savedCollapsed(),
 				currentDevice: "",
 				points: {},
 				pointCounts: {},
@@ -130,16 +139,22 @@ export function createStore() {
 				state.organ = await hub.readOrgan(ctx.organ);
 				await store.loadInventory();
 				store.resumeReads(); // lectures déposées avant l'ouverture (ou depuis un autre poste)
-				if (ctx.networkInfo) {
-					const first = state.devices.find((d) => d.networkName === ctx.networkInfo.name);
-					if (first) state.currentDevice = first.id;
-				}
+				// ouvert depuis un sous-réseau : ses automates sont visibles, même s'il avait été replié
+				if (state.scope) state.networks.forEach((n) => Vue.delete(state.collapsed, n.id));
 			} catch (e) {
 				console.error(e);
 				state.error = e.message || String(e);
 			} finally {
+				state.opening++;
 				state.loading = false;
 			}
+		},
+
+		/** plie / déplie les automates d'un réseau (retenu d'une ouverture à l'autre) */
+		toggleNetwork(id) {
+			if (state.collapsed[id]) Vue.delete(state.collapsed, id);
+			else Vue.set(state.collapsed, id, true);
+			saveCollapsed(state.collapsed);
 		},
 
 		async loadInventory() {
@@ -152,10 +167,12 @@ export function createStore() {
 			}
 			const order = new Map(networks.map((n, i) => [n.id, i]));
 			devices.sort((a, b) => order.get(a.networkId) - order.get(b.networkId) || a.deviceId - b.deviceId);
-			state.networks = networks;
-			state.devices = devices;
+			state.knownDevices = devices.map((d) => ({ deviceId: d.deviceId, networkName: d.networkName }));
+			state.networks = networksInScope(networks, state.scope);
+			const shown = new Set(state.networks.map((n) => n.id));
+			state.devices = devices.filter((d) => shown.has(d.networkId));
 			if (state.currentDevice && !store.device(state.currentDevice)) state.currentDevice = "";
-			if (!state.currentDevice && devices.length) state.currentDevice = devices[0].id;
+			if (!state.currentDevice && state.devices.length) state.currentDevice = state.devices[0].id;
 			store.loadPointCounts(); // en arrière-plan : repère les automates non chargés
 		},
 

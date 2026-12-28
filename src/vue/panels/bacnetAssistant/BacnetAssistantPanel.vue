@@ -14,7 +14,7 @@ découverte, lecture des objets, supervision et pilotage sont traités par l'org
       </nav>
       <span class="bxa-spacer"></span>
       <span class="bxa-organ" :title="state.organ.id">
-        <md-icon>memory</md-icon>{{ state.organ.name || "—" }}
+        <md-icon>memory</md-icon>{{ state.organ.name || "—" }}<b v-if="state.scope" title="Assistant ouvert depuis ce sous-réseau : lui seul est affiché. Ouvrez-le depuis l'organ pour voir tous les réseaux.">› {{ state.scope.name }}</b>
       </span>
       <md-button class="md-icon-button md-dense" title="Recharger depuis le graphe" :disabled="state.loading" @click="reload">
         <md-icon>refresh</md-icon>
@@ -27,10 +27,10 @@ découverte, lecture des objets, supervision et pilotage sont traités par l'org
       <div class="bxa-empty bxa-error" v-if="state.error">{{ state.error }}</div>
       <template v-else>
         <discover-tab v-show="tab === 'discover'" :store="store" @go="tab = $event"></discover-tab>
-        <inventory-tab v-if="tab === 'inventory'" :store="store"></inventory-tab>
-        <monitor-tab v-if="tab === 'monitor'" :store="store"></monitor-tab>
-        <report-tab v-if="tab === 'report'" :store="store"></report-tab>
-        <organ-tab v-if="tab === 'organ'" :store="store"></organ-tab>
+        <inventory-tab v-if="tab === 'inventory'" :key="'inventory' + state.opening" :store="store"></inventory-tab>
+        <monitor-tab v-if="tab === 'monitor'" :key="'monitor' + state.opening" :store="store"></monitor-tab>
+        <report-tab v-if="tab === 'report'" :key="'report' + state.opening" :store="store"></report-tab>
+        <organ-tab v-if="tab === 'organ'" :key="'organ' + state.opening" :store="store"></organ-tab>
       </template>
     </div>
 
@@ -168,13 +168,18 @@ export default {
 .bxa-tabs button.active { color: #fff; border-bottom-color: var(--bxa-accent); }
 .bxa-tabs button.done .md-icon { color: var(--bxa-ok) !important; }
 .bxa-badge { font-size: 11px; padding: 0 6px; border-radius: 9px; background: var(--bxa-hover); }
-.bxa-organ { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--bxa-muted); margin: 0 4px; white-space: nowrap; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+.bxa-organ { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--bxa-muted); margin: 0 4px; white-space: nowrap; max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
 .bxa-organ .md-icon { font-size: 16px !important; width: 16px; min-width: 16px; height: 16px; }
 .bxa-body { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
 .bxa-tab { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 10px 12px; gap: 8px; overflow: hidden; }
 .bxa-scroll { overflow: auto; min-height: 0; }
 
 /* barres d'outils */
+/* bouton principal + menu ▾ accolés */
+.bxa-split { display: inline-flex; align-items: stretch; }
+.bxa-split .md-button { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.bxa-split .bxa-split-more { background: var(--bxa-accent); color: #fff; border-radius: 0 2px 2px 0; border-left: 1px solid rgba(0, 0, 0, 0.25); padding: 0 2px; height: 32px; }
+.bxa-split .bxa-split-more:hover, .bxa-split .bxa-split-more[aria-expanded="true"] { background: #5c9aff; }
 .bxa-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: 0 0 auto; }
 .bxa-toolbar .md-button { margin: 0; }
 .bxa-toolbar .bxa-search { flex: 1; min-width: 160px; width: auto; }

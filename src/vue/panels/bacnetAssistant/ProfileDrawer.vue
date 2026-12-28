@@ -1,6 +1,6 @@
 <template>
-  <aside class="bxa-drawer bxa-drawer-wide" v-if="device">
-    <div class="bxa-drawer-head">
+  <aside :class="inline ? 'bxa-profile-inline' : 'bxa-drawer bxa-drawer-wide'" v-if="device">
+    <div class="bxa-drawer-head" v-if="!inline">
       <div>
         <b>Profil de supervision</b>
         <div class="bxa-muted bxa-small">« {{ device.name || "(sans nom)" }} » #{{ device.deviceId }} · {{ rows.length }} objets</div>
@@ -117,7 +117,7 @@
           <md-button class="md-dense" :disabled="busy || !rows.length || (!target && !name)" @click="save(false)">
             <md-icon>save</md-icon> {{ busy && !start ? "Enregistrement…" : saveLabel }}
           </md-button>
-          <span class="bxa-small bxa-muted">Historique : {{ timeSeriesLabel }} (onglet Supervision)</span>
+          <span class="bxa-small bxa-muted">Historique au démarrage : {{ timeSeriesLabel }}</span>
           <span class="bxa-small bxa-muted" v-if="!dirty && target && target === linkedId">Aucune modification.</span>
         </div>
       </template>
@@ -131,8 +131,9 @@
         <p class="bxa-small bxa-muted" v-if="result.linked">Le profil est maintenant lié à l'automate.</p>
         <p class="bxa-small" v-if="start && monitored"><b>Supervision démarrée</b> (historique « {{ timeSeriesLabel }} »).</p>
         <p class="bxa-small bxa-muted" v-else-if="monitored">La supervision est en cours : l'organ applique le nouveau profil sans redémarrer l'automate.</p>
-        <p class="bxa-small bxa-muted" v-else>Supervision arrêtée : démarrez-la depuis l'onglet Supervision.</p>
-        <md-button class="md-dense" @click="$emit('close')">Fermer</md-button>
+        <p class="bxa-small bxa-muted" v-else>Supervision arrêtée : démarrez-la {{ inline ? "avec ▶ en haut" : "depuis l'onglet Supervision" }}.</p>
+        <md-button class="md-dense" @click="$emit('close')">{{ inline ? "Voir les points" : "Fermer" }}</md-button>
+        <md-button class="md-dense" v-if="inline" @click="init">Modifier à nouveau</md-button>
       </div>
     </div>
   </aside>
@@ -157,7 +158,11 @@ const OTHER = PROFILE_INTERVALS.map((i) => ({ value: intervalKey(i.value), label
 export default {
   name: "ProfileDrawer",
   components: { ProfileRow },
-  props: { store: { type: Object, required: true }, deviceId: { type: String, default: "" } },
+  props: {
+    store: { type: Object, required: true },
+    deviceId: { type: String, default: "" },
+    inline: { type: Boolean, default: false }, // affiché dans l'onglet « Profil » de l'automate, et non en tiroir
+  },
   data() {
     this.CATEGORIES = PROFILE_CATEGORIES;
     this.QUICK = QUICK;
@@ -498,6 +503,8 @@ export default {
 
 <style>
 .bxa-drawer.bxa-drawer-wide { width: min(720px, 100%); }
+.bxa-profile-inline { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.bxa-profile-inline > .bxa-drawer-body { padding: 0 2px 0 0; }
 .bxa-drawer-body .bxa-card h4 { margin: 0 0 6px; }
 .bxa-drawer-body .bxa-card { margin-bottom: 10px; }
 .bxa-toolbar.bxa-wrap { flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }

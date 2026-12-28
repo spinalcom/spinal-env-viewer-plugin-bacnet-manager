@@ -4,7 +4,7 @@
       <!-- paramètres -->
       <aside class="bxa-card bxa-scroll">
         <label class="bxa-label">Réseau Spinal
-          <input class="bxa-input" v-model.trim="form.name" list="bxa-networks" placeholder="ex. GTB bâtiment A" />
+          <input class="bxa-input" v-model.trim="form.name" list="bxa-networks" placeholder="ex. GTB bâtiment A" :readonly="!!state.scope" :title="state.scope ? 'Assistant ouvert depuis ce sous-réseau : les automates y seront créés' : ''" />
           <datalist id="bxa-networks"><option v-for="n in state.networks" :key="n.id" :value="n.name"></option></datalist>
           <span class="bxa-small" :class="existingNetwork ? 'bxa-info-text' : 'bxa-muted'">
             {{ existingNetwork ? `Réseau existant (${existingNetwork.devices} automate(s)) : les nouveaux y seront ajoutés` : "Un nouveau réseau sera créé" }}
@@ -51,8 +51,8 @@
             <label class="bxa-label">Port UDP<input class="bxa-input" type="number" v-model="form.port" /></label>
             <label class="bxa-label">Timeout APDU (ms)<input class="bxa-input" type="number" v-model="form.apduTimeout" /></label>
           </div>
-          <label class="bxa-label" v-if="form.mode === 'broadcast'">Adresse de broadcast
-            <input class="bxa-input" v-model.trim="form.address" />
+          <label class="bxa-label" v-if="form.mode === 'broadcast'">Adresse de broadcast <span class="bxa-muted">vide = toutes les interfaces</span>
+            <input class="bxa-input" v-model.trim="form.address" placeholder="ex. 192.168.1.255" />
           </label>
         </details>
 
@@ -139,7 +139,7 @@ export default {
     this.TARGETS_HINT = TARGETS_HINT;
     this.EXCEL_ACCEPT = ".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
     this.METHODS = [
-      { id: "broadcast", label: "Broadcast", hint: "Who-Is sur le sous-réseau de l'organ" },
+      { id: "broadcast", label: "Broadcast", hint: "Who-Is sur toutes les interfaces réseau de l'organ" },
       { id: "unicast", label: "Liste d'adresses", hint: "Who-Is ciblé : IP, plages, BBMD" },
     ];
     const ctx = this.store.params();
@@ -152,7 +152,7 @@ export default {
         interface: "",
         port: "47808",
         apduTimeout: "3000",
-        address: "255.255.255.255",
+        address: "",
       },
       filter: "",
       hideKnown: false,
@@ -192,7 +192,7 @@ export default {
     },
     knownIndex() {
       const map = new Map();
-      for (const x of this.state.devices) map.set(Number(x.deviceId), x.networkName);
+      for (const x of this.state.knownDevices) map.set(Number(x.deviceId), x.networkName);
       return map;
     },
     knownCount() {
