@@ -21,6 +21,7 @@ import { categoryOfItemType } from "./profilePlan";
 import { findProfileContext, getProfileContext, setInfo } from "./profileWriter";
 import { parseRules, serializeRules, RULES_INFO_KEY } from "./supervisionRules";
 import { commFieldOf } from "./format";
+import { UNANSWERED_ATTR, parseUnanswered } from "./unanswered";
 import { isListenerMonitored } from "../../../js/monitoringActionState";
 import { getTimeSeriesMode, setListenerTimeSeries } from "../../../js/timeSeriesModes";
 import { SpinalServiceTimeseries } from "spinal-model-timeseries";
@@ -80,6 +81,7 @@ export async function readOrgan(organ) {
 			info.features = organFeatures(model);
 			for (const key of model._attribute_names || []) {
 				const v = val(model[key]);
+				if (key === UNANSWERED_ATTR) continue; // liste JSON, affichée par le rapport de commissioning
 				if (v === null || ["string", "number", "boolean"].includes(typeof v)) info.attributes.push({ key, value: v });
 			}
 		}
@@ -93,6 +95,47 @@ export async function restartOrgan(organId) {
 	const model = await getNode(organId).getElement(true);
 	if (!model || !model.restart) throw new Error("Cet organ ne propose pas de redémarrage à distance");
 	model.restart.set(true);
+}
+
+/* ------------------------------------------------- IP de découverte sans réponse */
+
+/**
+ * Suit la liste des IP de découverte unicast sans réponse que l'organ resonde (attribut JSON de son modèle).
+ * `onChange(list)` est appelé tout de suite puis à chaque modification ; renvoie la fonction d'arrêt.
+ */
+export async function watchUnanswered(organ, onChange) {
+	const model = organ ? await organ.getElement(true) : null;
+	if (!model) {
+		onChange([]);
+		return () => {};
+	}
+	let attr = null;
+	let attrProcess = null;
+	const read = () => onChange(parseUnanswered(model[UNANSWERED_ATTR] ? model[UNANSWERED_ATTR].get() : "[]"));
+	const attach = () => {
+		if (attr || !model[UNANSWERED_ATTR]) return;
+		attr = model[UNANSWERED_ATTR];
+		attrProcess = attr.bind(read, false);
+	};
+	// l'attribut est ajouté par l'organ à la première découverte : on surveille aussi le modèle
+	const modelProcess = model.bind(() => {
+		attach();
+		read();
+	}, false);
+	attach();
+	read();
+	return () => {
+		model.unbind(modelProcess);
+		if (attr && attrProcess !== null) attr.unbind(attrProcess);
+	};
+}
+
+/** réécrit la liste (pour « oublier » des IP) ; l'organ relit la liste avant chaque écriture */
+export async function saveUnanswered(organ, list) {
+	const model = await organ.getElement(true);
+	const json = JSON.stringify(list);
+	if (model[UNANSWERED_ATTR]) model[UNANSWERED_ATTR].set(json);
+	else model.add_attr({ [UNANSWERED_ATTR]: json });
 }
 
 /* ------------------------------------------------------- réseaux / automates */
@@ -456,6 +499,61 @@ export async function writePoint(organ, device, point, value, priority) {
 			clearTimeout(timer);
 			pilot.state.unbind(process);
 			resolve(state);
+		});
+	});
+}
+
+/**
+ * Lit le tableau de priorités (Priority_Array) et la valeur de repli (Relinquish_Default) d'un point
+ * commandable, via l'organ (demande de lecture déposée comme une demande de pilotage, sans écriture).
+ * Résout { slots: [{ priority, value }], activePriority, relinquishDefault, readAt }.
+ */
+export function readPriorityArray(organ, device, point) {
+	const request = { read: { kind: "priorityArray", address: device.address, SADR: device.sadr || undefined, deviceId: device.deviceId, objectId: { type: point.typeId, instance: point.instance } } };
+	return submitPilotWithResult(organ, request);
+}
+
+/**
+ * Relâche une priorité d'un point commandable (NULL écrit à cette priorité) via l'organ ;
+ * résout le tableau de priorités relu après le relâchement.
+ */
+export async function releasePriority(organ, device, point, priority) {
+	const request = { release: { kind: "priority", address: device.address, SADR: device.sadr || undefined, deviceId: device.deviceId, objectId: { type: point.typeId, instance: point.instance }, priority } };
+	return submitPilotWithResult(organ, request, getNode(point.id));
+}
+
+/** dépose une demande (lecture / relâchement) et attend le résultat JSON renvoyé par l'organ dans `result` */
+async function submitPilotWithResult(organ, request, endpointNode) {
+	const pilot = new SpinalPilotModel(organ, [request]);
+	await pilot.addToGraph();
+	if (endpointNode) {
+		try {
+			await pilot.addToNode(endpointNode);
+		} catch (e) {
+			/* l'historique de pilotage sur l'endpoint est facultatif */
+		}
+	}
+	return new Promise((resolve, reject) => {
+		let process = null;
+		const done = (fn, arg) => {
+			clearTimeout(timer);
+			if (process !== null) pilot.state.unbind(process);
+			fn(arg);
+		};
+		const timer = setTimeout(() => done(reject, new Error("Pas de réponse de l'organ (vérifiez qu'il est démarré)")), PILOT_TIMEOUT_MS);
+		process = pilot.state.bind(() => {
+			const state = pilot.state.get();
+			if (state !== "success" && state !== "error") return;
+			let result = null;
+			try {
+				result = pilot.result ? JSON.parse(pilot.result.get()) : null;
+			} catch (e) {
+				result = null;
+			}
+			if (state === "success" && Array.isArray(result) && result[0]) return done(resolve, result[0]);
+			if (state === "success") return done(reject, new Error("réponse vide de l'organ"));
+			const why = result && result.error ? result.error : "organ trop ancien (sans gestion des priorités) ou automate injoignable";
+			done(reject, new Error(why));
 		});
 	});
 }

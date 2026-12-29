@@ -71,7 +71,7 @@ export default {
   },
   methods: {
     pointsOf(networkId) {
-      return this.state.devices.filter((d) => d.networkId === networkId).reduce((n, d) => n + ((this.state.points[d.id] || []).length || 0), 0);
+      return this.state.devices.filter((d) => d.networkId === networkId).reduce((n, d) => n + (this.state.pointsLoaded[d.id] ? this.state.pointCounts[d.id] || 0 : 0), 0);
     },
     restart() {
       if (!confirm(`Redémarrer l'organ « ${this.state.organ.name} » ? La supervision sera interrompue quelques secondes.`)) return;

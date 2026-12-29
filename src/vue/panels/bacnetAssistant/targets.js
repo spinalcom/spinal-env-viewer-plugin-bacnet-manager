@@ -76,7 +76,8 @@ export function parseTargets(text) {
 			continue;
 		}
 		if (addresses.length > 1 && deviceId) errors.push(`${line} : deviceId ignoré pour une plage`);
-		for (const a of addresses) targets.push({ address: a + suffix, deviceId: addresses.length > 1 ? "" : deviceId, process });
+		// `range` : adresse issue d'une plage / d'un sous-réseau, que l'organ ne suit pas si elle reste muette
+		for (const a of addresses) targets.push(addresses.length > 1 ? { address: a + suffix, deviceId: "", process, range: true } : { address: a + suffix, deviceId, process });
 	}
 	if (targets.length > MAX_TARGETS) {
 		errors.push(`Trop de cibles (${targets.length}) : maximum ${MAX_TARGETS}`);

@@ -9,7 +9,7 @@ découverte, lecture des objets, supervision et pilotage sont traités par l'org
       <nav class="bxa-tabs">
         <button v-for="t in TABS" :key="t.id" :class="{ active: tab === t.id, done: t.done }" @click="tab = t.id">
           <md-icon>{{ t.icon }}</md-icon><span>{{ t.label }}</span>
-          <span class="bxa-badge" v-if="t.count">{{ t.count }}</span>
+          <span class="bxa-badge" :class="{ alert: t.alert }" v-if="t.count" :title="t.alert ? t.alert : ''">{{ t.count }}</span>
         </button>
       </nav>
       <span class="bxa-spacer"></span>
@@ -68,10 +68,12 @@ export default {
   computed: {
     TABS() {
       const s = this.state;
-      const points = Object.values(s.points).reduce((a, p) => a + p.length, 0);
+      // décomptes (nombres) et non les listes de points : lire `s.points` parcourrait tous les points à chaque rendu
+      const points = Object.values(s.pointCounts).reduce((a, n) => a + (n || 0), 0);
       const monitored = Object.values(s.monitoring).filter((m) => m.monitored).length;
+      const toCreate = this.store.unansweredList().filter((e) => e.status === "answered").length;
       return [
-        { id: "discover", label: "Découverte", icon: "wifi_tethering", count: s.discovery.devices.length, done: s.devices.length > 0 },
+        { id: "discover", label: "Découverte", icon: "wifi_tethering", count: toCreate || s.discovery.devices.length, alert: toCreate ? `${toCreate} IP de découverte répond(ent) maintenant : automate(s) à créer` : "", done: s.devices.length > 0 },
         { id: "inventory", label: "Automates & points", icon: "list", count: s.devices.length, done: points > 0 },
         { id: "monitor", label: "Supervision", icon: "show_chart", count: monitored, done: monitored > 0 },
         { id: "report", label: "Commissioning", icon: "assignment_turned_in" },
@@ -168,6 +170,7 @@ export default {
 .bxa-tabs button.active { color: #fff; border-bottom-color: var(--bxa-accent); }
 .bxa-tabs button.done .md-icon { color: var(--bxa-ok) !important; }
 .bxa-badge { font-size: 11px; padding: 0 6px; border-radius: 9px; background: var(--bxa-hover); }
+.bxa-badge.alert { background: var(--bxa-ok); color: #000; }
 .bxa-organ { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--bxa-muted); margin: 0 4px; white-space: nowrap; max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
 .bxa-organ .md-icon { font-size: 16px !important; width: 16px; min-width: 16px; height: 16px; }
 .bxa-body { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }

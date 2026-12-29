@@ -29,6 +29,13 @@ const points = {
 	"dev-2": [[0, 1, "T_Soufflage", "degrees celsius", 17.9], [4, 1, "Marche_Ventil", "", 0], [2, 1, "Consigne_T", "degrees celsius", 20]],
 	"dev-4": [[0, 1, "T_Départ", "degrees celsius", 62.5], [0, 2, "T_Retour", "degrees celsius", 48.1], [4, 1, "Brûleur", "", 1], [2, 3, "Consigne_Départ", "degrees celsius", 65]],
 };
+// gros site de test : ?big=N ajoute N automates de 400 points (mesure des performances de l'analyse)
+const BIG = Number(new URLSearchParams(typeof location !== "undefined" ? location.search : "").get("big")) || 0;
+for (let i = 0; i < BIG; i++) {
+	const id = `big-${i}`;
+	devices.push({ id, networkId: i % 2 ? "net-b" : "net-a", name: `AUTO-${i}`, deviceId: 5000 + i, address: `10.0.${Math.floor(i / 250)}.${(i % 250) + 1}`, vendorId: 5, description: "" });
+	points[id] = Array.from({ length: 400 }, (_, k) => [[0, 1, 2, 3, 4, 5][k % 6], Math.floor(k / 6) + 1, `P_${k}`, k % 6 < 3 ? "degrees celsius" : "", k % 6 < 3 ? 20 + (k % 7) : k % 2]);
+}
 const values = {};
 const watchers = {};
 const monitoring = {
@@ -77,6 +84,29 @@ export async function readOrgan() {
 	};
 }
 export async function restartOrgan() {}
+
+// IP de découverte sans réponse suivies par l'organ ; 10.0.9.12 « répond » 8 s après l'ouverture
+const settingsA = { port: 47808, interface: "", apduTimeout: 3000, broadcastAddress: "255.255.255.255" };
+let unanswered = [
+	{ address: "192.168.10.40", deviceId: 1040, network: "GTB Bâtiment A", settings: settingsA, firstMissedAt: Date.now() - 3 * 86400e3, lastProbeAt: Date.now() - 120e3, attempts: 412, answered: null },
+	{ address: "192.168.10.41", deviceId: "", network: "GTB Bâtiment A", settings: settingsA, firstMissedAt: Date.now() - 3 * 86400e3, lastProbeAt: Date.now() - 120e3, attempts: 412, answered: null },
+	{ address: "10.0.9.12", deviceId: "", network: "Chaufferie", settings: settingsA, firstMissedAt: Date.now() - 86400e3, lastProbeAt: Date.now() - 200e3, attempts: 150, answered: null },
+	{ address: "192.168.10.22", deviceId: 1002, network: "GTB Bâtiment A", settings: settingsA, firstMissedAt: Date.now() - 5 * 86400e3, lastProbeAt: Date.now() - 4 * 86400e3, attempts: 3, answered: { at: Date.now() - 4 * 86400e3, deviceId: 1002, name: "CTA-02", address: "192.168.10.22" } },
+];
+const unansweredWatchers = [];
+export async function watchUnanswered(organ, onChange) {
+	unansweredWatchers.push(onChange);
+	onChange(JSON.parse(JSON.stringify(unanswered)));
+	setTimeout(() => {
+		unanswered = unanswered.map((e) => (e.address === "10.0.9.12" ? { ...e, lastProbeAt: Date.now(), answered: { at: Date.now(), deviceId: 3012, name: "CHAUD-02", address: "10.0.9.12" } } : e));
+		unansweredWatchers.forEach((cb) => cb(JSON.parse(JSON.stringify(unanswered))));
+	}, 8000);
+	return () => {};
+}
+export async function saveUnanswered(organ, list) {
+	unanswered = JSON.parse(JSON.stringify(list));
+	unansweredWatchers.forEach((cb) => cb(JSON.parse(JSON.stringify(unanswered))));
+}
 
 export async function loadNetworks() {
 	return networks.map((n) => ({ ...n }));
@@ -191,11 +221,35 @@ export async function listPendingReads() {
 	return [];
 }
 
-export async function writePoint(organ, device, point, value) {
+export async function writePoint(organ, device, point, value, priority = 8) {
 	await wait(900);
 	values[point.id] = value;
+	priorities[point.id] = { ...(priorities[point.id] || { 16: point.value }), [priority]: value };
 	(watchers[point.id] || []).forEach((cb) => cb(value));
 	return "success";
+}
+
+const priorities = {};
+export async function releasePriority(organ, device, point, priority) {
+	await wait(700);
+	const own = priorities[point.id] || { 16: point.value };
+	delete own[priority];
+	priorities[point.id] = own;
+	const result = await readPriorityArray(organ, device, point);
+	const active = result.slots.find((s) => s.value !== null);
+	values[point.id] = active ? active.value : result.relinquishDefault;
+	(watchers[point.id] || []).forEach((cb) => cb(values[point.id]));
+	return result;
+}
+
+export async function readPriorityArray(organ, device, point) {
+	await wait(500);
+	const slots = Array.from({ length: 16 }, (_, i) => ({ priority: i + 1, value: null }));
+	const own = priorities[point.id] || {};
+	if (!priorities[point.id]) own[16] = point.value === "" ? null : point.value;
+	for (const [p, v] of Object.entries(own)) slots[p - 1].value = v;
+	const active = slots.find((s) => s.value !== null);
+	return { slots, activePriority: active ? active.priority : null, relinquishDefault: 0, readAt: Date.now() };
 }
 
 function monitoringOf(deviceId) {

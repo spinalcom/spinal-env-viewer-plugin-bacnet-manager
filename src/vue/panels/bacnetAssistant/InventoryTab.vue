@@ -42,9 +42,9 @@
             <span class="bxa-dev-state">
               <span v-if="read(d.id) && (read(d.id).running || read(d.id).queued)" class="bxa-tag info" :title="read(d.id).label">{{ read(d.id).running ? pct(read(d.id)) : "file" }}</span>
               <span v-else-if="read(d.id) && read(d.id).ok === false" class="bxa-tag crit" :title="read(d.id).label">échec</span>
-              <span v-else-if="read(d.id) && read(d.id).skipped && !state.points[d.id]" class="bxa-tag" :title="read(d.id).label">=</span>
+              <span v-else-if="read(d.id) && read(d.id).skipped && !state.pointsLoaded[d.id]" class="bxa-tag" :title="read(d.id).label">=</span>
               <span v-else-if="store.isUnloaded(d.id)" class="bxa-tag warn" title="Objets jamais lus : « Récupérer les variables »">non chargé</span>
-              <span v-else-if="state.points[d.id]" class="bxa-tag ok">{{ state.points[d.id].length }}</span>
+              <span v-else-if="state.pointsLoaded[d.id]" class="bxa-tag ok">{{ state.pointCounts[d.id] }}</span>
               <span v-else-if="state.pointCounts[d.id]" class="bxa-tag" :title="state.pointCounts[d.id] + ' objet(s) dans le graphe'">{{ state.pointCounts[d.id] }}</span>
             </span>
           </button>

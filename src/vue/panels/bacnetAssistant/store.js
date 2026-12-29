@@ -8,6 +8,7 @@ import { buildProfilePlan, intervalKey, PROFILE_OBJECT_TYPES } from "./profilePl
 import Vue from "vue";
 import * as hub from "./hub";
 import { networksInScope, scopeOf } from "./networkScope";
+import { describeUnanswered, newlyAnswered, withoutAddresses } from "./unanswered";
 import { savedCollapsed, saveCollapsed } from "./prefs";
 import { objectType, SENSOR_TYPES } from "./bacnetTypes";
 
@@ -23,6 +24,11 @@ const FLASH_MAX = 30; // valeurs qui clignotent au plus par fenêtre
 const DISCOVER = hub.DISCOVER_STATES;
 
 /** modes de « tout lire » (organs récents) */
+/** état initial de l'analyse de commissioning (onglet Commissioning) */
+function newReport() {
+	return { scope: "", title: "Rapport de commissioning BACnet", author: "", loading: false, progress: 0, progressLabel: "", analysed: false, data: null };
+}
+
 export const READ_MODES = hub.READ_MODES || { changed: "Nouveaux et modifiés", missing: "Sans points uniquement", force: "Tous (forcer)" };
 
 export function createStore() {
@@ -34,11 +40,14 @@ export function createStore() {
 		scope: null, // { id, name } du sous-réseau d'ouverture : seul affiché ; null = tout l'organ
 		networks: [], // réseaux affichés (portée)
 		devices: [], // automates affichés (portée)
-		knownDevices: [], // { id, deviceId, name, networkName, signature } de tout l'organ : automates déjà connus, automates identiques
+		knownDevices: [], // { id, deviceId, name, address, networkName, signature } de tout l'organ : automates déjà connus, automates identiques
 		collapsed: {}, // network id -> true si ses automates sont repliés dans la liste
 		currentDevice: "",
 		pointsLoading: {},
 		points: {}, // device id -> point[]
+		// device id -> version du chargement (1, 2…) : à lire dans les rendus et calculs à la place de `points`,
+		// dont chaque lecture parcourt tous les points (des dizaines de milliers sur un gros site)
+		pointsLoaded: {},
 		pointCounts: {}, // device id -> nombre d'objets dans le graphe (0 = automate non chargé)
 		live: {}, // point id -> { t, history } (points de l'automate affiché)
 		reads: {}, // device id -> { running, queued, progress, label, ok, skipped, at }
@@ -47,6 +56,8 @@ export function createStore() {
 		supervision: {}, // device id -> { loading, profile, points: { `${typeId}_${instance}`: { interval, override, absent } } }
 		communication: {}, // device id -> indicateurs publiés par l'organ
 		discovery: { state: DISCOVER.initial, devices: [], message: "", startedAt: 0, network: "" },
+		report: newReport(), // analyse de commissioning : gardée dans le store pour survivre aux changements d'onglet
+		unanswered: [], // IP de découverte sans réponse suivies par l'organ (voir unanswered.js)
 		writes: [], // journal des écritures de la session
 		drawer: null, // point id
 		profileFor: "", // automate dont l'éditeur de profil est ouvert
@@ -58,6 +69,9 @@ export function createStore() {
 	let discoveryToken = null;
 	let unwatch = [];
 	const pointLoads = {}; // chargements de points en cours, par automate
+	let pointIndex = new Map(); // point id -> { point, deviceId } (non réactif)
+	let unwatchUnanswered = null;
+	let allUnanswered = []; // liste complète de l'organ (state.unanswered : seulement le sous-réseau ouvert)
 	let readQueue = Promise.resolve();
 	let session = 0; // incrémenté à chaque ouverture : les suivis d'une session précédente n'écrivent plus dans l'état
 
@@ -86,16 +100,22 @@ export function createStore() {
 		device(id) {
 			return state.devices.find((d) => d.id === id);
 		},
+		/** point par son id (index : sans parcourir tous les points) ; dépend du chargement de son automate */
 		point(id) {
-			for (const list of Object.values(state.points)) {
-				const p = list.find((x) => x.id === id);
-				if (p) return p;
-			}
-			return undefined;
+			const entry = pointIndex.get(id);
+			if (!entry) return undefined;
+			void state.pointsLoaded[entry.deviceId];
+			return entry.point;
 		},
 		deviceOfPoint(id) {
-			const entry = Object.entries(state.points).find(([, list]) => list.some((p) => p.id === id));
-			return entry ? store.device(entry[0]) : undefined;
+			const entry = pointIndex.get(id);
+			if (!entry) return undefined;
+			void state.pointsLoaded[entry.deviceId];
+			return store.device(entry.deviceId);
+		},
+		/** points chargés de l'automate (ou non) — sans lire `state.points` */
+		pointsLoaded(deviceId) {
+			return !!state.pointsLoaded[deviceId];
 		},
 		params() {
 			return ctx;
@@ -109,6 +129,7 @@ export function createStore() {
 		async open(params) {
 			store.dispose();
 			ctx = params || {};
+			pointIndex = new Map();
 			Object.assign(state, {
 				error: "",
 				scope: scopeOf(ctx.networkInfo),
@@ -118,6 +139,9 @@ export function createStore() {
 				collapsed: savedCollapsed(),
 				currentDevice: "",
 				points: {},
+				pointsLoaded: {},
+				report: newReport(),
+				unanswered: [],
 				pointCounts: {},
 				pointsLoading: {},
 				live: {},
@@ -139,6 +163,7 @@ export function createStore() {
 				state.organ = await hub.readOrgan(ctx.organ);
 				await store.loadInventory();
 				store.resumeReads(); // lectures déposées avant l'ouverture (ou depuis un autre poste)
+				await store.run(() => store.watchUnanswered());
 				// ouvert depuis un sous-réseau : ses automates sont visibles, même s'il avait été replié
 				if (state.scope) state.networks.forEach((n) => Vue.delete(state.collapsed, n.id));
 			} catch (e) {
@@ -167,7 +192,7 @@ export function createStore() {
 			}
 			const order = new Map(networks.map((n, i) => [n.id, i]));
 			devices.sort((a, b) => order.get(a.networkId) - order.get(b.networkId) || a.deviceId - b.deviceId);
-			state.knownDevices = devices.map((d) => ({ id: d.id, deviceId: d.deviceId, name: d.name, networkName: d.networkName, signature: d.signature || "" }));
+			state.knownDevices = devices.map((d) => ({ id: d.id, deviceId: d.deviceId, name: d.name, address: d.address, networkName: d.networkName, signature: d.signature || "" }));
 			state.networks = networksInScope(networks, state.scope);
 			const shown = new Set(state.networks.map((n) => n.id));
 			state.devices = devices.filter((d) => shown.has(d.networkId));
@@ -193,7 +218,6 @@ export function createStore() {
 
 		/** automate jamais lu : aucun objet dans le graphe (undefined tant que le décompte n'est pas fait) */
 		isUnloaded(deviceId) {
-			if (state.points[deviceId]) return state.points[deviceId].length === 0;
 			const count = state.pointCounts[deviceId];
 			return count === undefined ? undefined : count === 0;
 		},
@@ -208,8 +232,11 @@ export function createStore() {
 					if (state.pointsLoading[deviceId]) state.pointsLoading[deviceId] = { done, total };
 				});
 				points.sort((a, b) => (a.typeId - b.typeId) || (Number(a.instance) - Number(b.instance)));
+				for (const [id, entry] of pointIndex) if (entry.deviceId === deviceId) pointIndex.delete(id);
+				for (const point of points) pointIndex.set(point.id, { point, deviceId });
 				Vue.set(state.points, deviceId, points);
 				Vue.set(state.pointCounts, deviceId, points.length);
+				Vue.set(state.pointsLoaded, deviceId, (state.pointsLoaded[deviceId] || 0) + 1);
 				if (deviceId === state.currentDevice) store.watchDevice(deviceId);
 				return points;
 			})();
@@ -413,25 +440,64 @@ export function createStore() {
 			return live;
 		},
 
-		/* ------------------------------------------------------ supervision */
-		async loadMonitoring(deviceIds = state.devices.map((d) => d.id)) {
-			const tasks = deviceIds.map((id) => async () => {
-				try {
-					Vue.set(state.monitoring, id, Object.assign({ busy: false, error: "" }, await hub.readMonitoring(id)));
-				} catch (e) {
-					Vue.set(state.monitoring, id, { profile: "", monitored: false, timeSeries: "none", busy: false, error: e.message });
-				}
-			});
-			for (let i = 0; i < tasks.length; i += 20) await Promise.all(tasks.slice(i, i + 20).map((t) => t()));
+		/** tableau de priorités de pilotage d'un point commandable (lecture via l'organ) */
+		async readPriorityArray(pointId) {
+			const point = store.point(pointId);
+			const device = store.deviceOfPoint(pointId);
+			if (!point || !device) throw new Error("Point introuvable");
+			return hub.readPriorityArray(ctx.organ, device, point);
 		},
 
-		async loadCommunication(deviceIds = state.devices.map((d) => d.id)) {
-			for (const id of deviceIds) {
+		/** relâche une priorité ; journalisé comme une commande ; renvoie le tableau relu */
+		async releasePriority(pointId, priority) {
+			const point = store.point(pointId);
+			const device = store.deviceOfPoint(pointId);
+			if (!point || !device) throw new Error("Point introuvable");
+			const entry = { t: Date.now(), pointId, device: device.name, deviceId: device.deviceId, point: point.name, object: `${objectType(point.typeId).short}${point.instance}`, value: "relâchée", priority, result: "pending", error: "" };
+			state.writes.unshift(entry);
+			const live = state.writes[0];
+			try {
+				const data = await hub.releasePriority(ctx.organ, device, point, priority);
+				live.result = "success";
+				return data;
+			} catch (e) {
+				live.result = "error";
+				live.error = e.message;
+				throw e;
+			}
+		},
+
+		/* ------------------------------------------------------ supervision */
+		/**
+		 * État de supervision des automates, par lots de 20 : les résultats d'un lot sont appliqués en une fois
+		 * (un seul rendu par lot au lieu d'un par automate, qui figeait la page sur un gros site).
+		 */
+		async loadMonitoring(deviceIds = state.devices.map((d) => d.id)) {
+			const read = async (id) => {
 				try {
-					Vue.set(state.communication, id, await hub.loadCommunication(id));
+					return [id, Object.assign({ busy: false, error: "" }, await hub.readMonitoring(id))];
 				} catch (e) {
-					Vue.set(state.communication, id, {});
+					return [id, { profile: "", monitored: false, timeSeries: "none", busy: false, error: e.message }];
 				}
+			};
+			for (let i = 0; i < deviceIds.length; i += 20) {
+				const batch = await Promise.all(deviceIds.slice(i, i + 20).map(read));
+				state.monitoring = Object.assign({}, state.monitoring, Object.fromEntries(batch));
+			}
+		},
+
+		/** indicateurs de communication, par lots de 10 appliqués en une fois (comme loadMonitoring) */
+		async loadCommunication(deviceIds = state.devices.map((d) => d.id)) {
+			const read = async (id) => {
+				try {
+					return [id, await hub.loadCommunication(id)];
+				} catch (e) {
+					return [id, {}];
+				}
+			};
+			for (let i = 0; i < deviceIds.length; i += 10) {
+				const batch = await Promise.all(deviceIds.slice(i, i + 10).map(read));
+				state.communication = Object.assign({}, state.communication, Object.fromEntries(batch));
 			}
 		},
 
@@ -702,7 +768,37 @@ export function createStore() {
 			store.notify("Redémarrage demandé à l'organ");
 		},
 
+		/* --------------------------------------- IP de découverte sans réponse */
+		/** liste suivie en direct ; prévient quand une IP répond (et à l'ouverture, s'il y en a à créer) */
+		async watchUnanswered() {
+			if (unwatchUnanswered) unwatchUnanswered();
+			let first = true;
+			const mine = session;
+			unwatchUnanswered = await hub.watchUnanswered(ctx.organ, (list) => {
+				if (mine !== session) return;
+				allUnanswered = list;
+				const scoped = state.scope ? list.filter((e) => !e.network || e.network === state.scope.name) : list;
+				const fresh = first ? [] : newlyAnswered(state.unanswered, scoped);
+				state.unanswered = scoped;
+				const toCreate = describeUnanswered(scoped, state.knownDevices.length ? state.knownDevices : state.devices).filter((e) => e.status === "answered");
+				if (fresh.length) store.notify(`${fresh.map((e) => `${e.address}${e.answered.name ? ` (« ${e.answered.name} »)` : ""}`).join(", ")} répond maintenant : à créer par une découverte`);
+				else if (first && toCreate.length) store.notify(`${toCreate.length} IP de découverte répondent maintenant : voir l'onglet Découverte`);
+				first = false;
+			});
+		},
+
+		/** IP suivies, avec statut : muette / a répondu / déjà dans Spinal */
+		unansweredList() {
+			return describeUnanswered(state.unanswered, state.knownDevices.length ? state.knownDevices : state.devices);
+		},
+
+		async forgetUnanswered(addresses) {
+			await hub.saveUnanswered(ctx.organ, withoutAddresses(allUnanswered, addresses));
+		},
+
 		dispose() {
+			if (unwatchUnanswered) unwatchUnanswered();
+			unwatchUnanswered = null;
 			session++;
 			unwatch.forEach((fn) => fn());
 			unwatch = [];

@@ -48,6 +48,31 @@
         </table>
         <div class="bxa-empty" v-if="!report.findings.length">Aucun constat : l'intégration est conforme.</div>
       </div>
+      <div class="bxa-card bxa-mt bxa-unanswered" v-if="report.unanswered.length">
+        <div class="bxa-row">
+          <h4>IP de découverte sans réponse ({{ report.unansweredSilent }})</h4>
+          <span class="bxa-spacer"></span>
+          <span class="bxa-small bxa-muted">resondées par l'organ toutes les 5 min</span>
+        </div>
+        <table class="bxa-table">
+          <thead><tr><th>IP</th><th>Réseau</th><th>Device ID attendu</th><th>Sans réponse depuis</th><th>Essais</th><th>État</th><th></th></tr></thead>
+          <tbody>
+            <tr v-for="e in report.unanswered" :key="e.address">
+              <td class="bxa-mono">{{ e.address }}</td>
+              <td>{{ e.network || "—" }}</td>
+              <td>{{ e.deviceId === "" || e.deviceId === undefined ? "—" : e.deviceId }}</td>
+              <td>{{ fmtDate(e.firstMissedAt) }}</td>
+              <td>{{ e.attempts }}</td>
+              <td>
+                <span v-if="e.status === 'silent'" class="bxa-tag warn" :title="'Dernier essai : ' + fmtDate(e.lastProbeAt)">muette</span>
+                <span v-else-if="e.status === 'answered'" class="bxa-tag ok">répond : {{ e.answered.name || "(sans nom)" }} #{{ e.answered.deviceId }}</span>
+                <span v-else class="bxa-tag">créé dans Spinal</span>
+              </td>
+              <td class="num"><button type="button" class="bxa-link" title="Ne plus suivre cette IP (l'organ arrête de la sonder)" @click="forget(e)">oublier</button></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
       <div class="bxa-small bxa-muted">Analyse du {{ new Date(report.at).toLocaleString("fr-FR") }} — données du graphe Spinal.</div>
     </template>
     <div class="bxa-empty" v-else>
@@ -69,9 +94,18 @@ export default {
   props: { store: { type: Object, required: true } },
   data() {
     this.LEVELS = LEVELS;
-    return { state: this.store.state, scope: "", title: "Rapport de commissioning BACnet", author: "", loading: false, progress: 0, progressLabel: "", analysed: false, report: null };
+    return { state: this.store.state };
   },
   computed: {
+    // état de l'analyse dans le store : elle continue et reste affichée quand on change d'onglet
+    scope: { get() { return this.state.report.scope; }, set(v) { this.state.report.scope = v; } },
+    title: { get() { return this.state.report.title; }, set(v) { this.state.report.title = v; } },
+    author: { get() { return this.state.report.author; }, set(v) { this.state.report.author = v; } },
+    loading() { return this.state.report.loading; },
+    progress() { return this.state.report.progress; },
+    progressLabel() { return this.state.report.progressLabel; },
+    analysed() { return this.state.report.analysed; },
+    report: { get() { return this.state.report.data; }, set(v) { this.state.report.data = v; } },
     scoreClass() {
       const s = this.report.score;
       return s >= 80 ? "ok" : s >= 50 ? "warn" : "crit";
@@ -83,31 +117,38 @@ export default {
     },
   },
   methods: {
+    /** écrit seulement dans le store (pas dans le composant) : elle se termine même si l'onglet est quitté */
     async analyse() {
       const store = this.store;
-      this.loading = true;
-      this.progress = 0;
-      this.progressLabel = "Points…";
-      await store.loadAllPoints((done, total) => (this.progress = (done / total) * 70));
-      this.progressLabel = "Supervision…";
-      await store.run(() => store.loadMonitoring());
-      this.progress = 85;
-      this.progressLabel = "Communication…";
-      await store.run(() => store.loadCommunication());
-      this.progress = 100;
-      this.loading = false;
-      this.analysed = true;
-      this.report = this.compute();
+      const r = this.state.report;
+      if (r.loading) return;
+      Object.assign(r, { loading: true, progress: 0, progressLabel: "Points…" });
+      try {
+        await store.loadAllPoints((done, total) => (r.progress = (done / total) * 70));
+        r.progressLabel = "Supervision…";
+        await store.run(() => store.loadMonitoring());
+        r.progress = 85;
+        r.progressLabel = "Communication…";
+        await store.run(() => store.loadCommunication());
+        r.progress = 100;
+        if (this.state.report !== r) return; // assistant rouvert entre-temps
+        r.data = this.compute();
+        r.analysed = true;
+        if (this._isDestroyed) store.notify("Analyse de commissioning terminée : résultat dans l'onglet Commissioning");
+      } finally {
+        r.loading = false;
+      }
     },
 
     devices() {
-      return this.state.devices.filter((d) => !this.scope || d.networkId === this.scope);
+      const scope = this.state.report.scope;
+      return this.state.devices.filter((d) => !scope || d.networkId === scope);
     },
 
     compute() {
       const devices = this.devices();
       const findings = [];
-      const add = (level, d, message) => findings.push({ level, device: d ? `${d.name || "(sans nom)"} #${d.deviceId}` : "—", deviceId: d ? d.deviceId : "", message });
+      const add = (level, d, message) => findings.push({ level, device: d ? `${d.name || "(sans nom)"}${d.deviceId !== "" && d.deviceId !== undefined ? ` #${d.deviceId}` : ""}` : "—", deviceId: d ? d.deviceId : "", message });
       const s = { devices: devices.length, devicesWithPoints: 0, points: 0, pointsWithValue: 0, monitored: 0, withProfile: 0, commKo: 0, commKnown: 0 };
 
       const byId = new Map();
@@ -148,6 +189,15 @@ export default {
         else if (!m.monitored) add("info", d, `Supervision arrêtée (profil « ${m.profile} »)`);
       }
 
+      // IP de découverte unicast restées muettes (suivies par l'organ) : du réseau analysé, ou de tous
+      const netName = this.state.report.scope ? (this.state.networks.find((n) => n.id === this.state.report.scope) || {}).name : "";
+      const unanswered = this.store.unansweredList().filter((e) => !netName || !e.network || e.network === netName);
+      for (const e of unanswered) {
+        const ip = { name: `IP ${e.address}`, deviceId: e.deviceId === undefined ? "" : e.deviceId };
+        if (e.status === "silent") add("warn", ip, `Aucune réponse à la découverte depuis le ${this.fmtDate(e.firstMissedAt)} (${e.attempts} essai(s)) — réseau ${e.network || "?"}`);
+        else if (e.status === "answered") add("info", ip, `Répond maintenant (« ${e.answered.name || "sans nom"} » #${e.answered.deviceId}) : automate à créer par une découverte`);
+      }
+
       const order = { crit: 0, warn: 1, info: 2 };
       findings.sort((a, b) => order[a.level] - order[b.level] || String(a.device).localeCompare(String(b.device)));
       const crit = findings.filter((f) => f.level === "crit").length;
@@ -162,6 +212,8 @@ export default {
         warn,
         findings,
         writes,
+        unanswered,
+        unansweredSilent: unanswered.filter((e) => e.status === "silent").length,
         score: Math.max(0, Math.round(100 - (crit * 60 + warn * 15) / Math.max(1, devices.length))),
         checklist: [
           { ok: !has(/^Device ID/), label: "Device ID uniques" },
@@ -173,10 +225,22 @@ export default {
           { ok: s.devices > 0 && s.monitored === s.devices, label: "Supervision démarrée partout" },
           { ok: s.commKnown > 0 && s.commKo === 0, label: "Communication OK (indicateurs de l'organ)" },
           { ok: writes.some((w) => w.result === "success"), label: "Commandes testées (pilotage)" },
+          { ok: !unanswered.some((e) => e.status !== "created"), label: "Toutes les IP de découverte ont répondu" },
         ],
       };
     },
 
+    fmtDate(t) {
+      return t ? new Date(t).toLocaleString("fr-FR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
+    },
+    async forget(e) {
+      if (!confirm(`Ne plus suivre ${e.address} ?\n\nL'organ arrête de sonder cette adresse.`)) return;
+      await this.store.run(async () => {
+        await this.store.forgetUnanswered([e.address]);
+        this.report.unanswered = this.report.unanswered.filter((x) => x.address !== e.address);
+        this.report.unansweredSilent = this.report.unanswered.filter((x) => x.status === "silent").length;
+      });
+    },
     exportPoints() {
       const rows = [["Réseau", "Automate", "Device ID", "Adresse", "Objet", "Type", "Instance", "Nom", "Description", "Groupe", "Valeur", "Unité"]];
       for (const d of this.devices()) {
@@ -223,6 +287,8 @@ export default {
         <table><tr><th>Niveau</th><th>Automate</th><th>Constat</th></tr>${r.findings.map((f) => `<tr><td class="${f.level}">${LEVELS[f.level]}</td><td>${esc(f.device)}</td><td>${esc(f.message)}</td></tr>`).join("") || '<tr><td colspan="3">Aucun constat</td></tr>'}</table>
         <h2>Automates (${devices.length})</h2>
         <table><tr><th>Device ID</th><th>Nom</th><th>Adresse</th><th>Réseau</th><th>Points</th><th>Profil</th><th>Supervisé</th></tr>${rows}</table>
+        ${r.unanswered.length ? `<h2>IP de découverte sans réponse (${r.unansweredSilent})</h2>
+        <table><tr><th>IP</th><th>Réseau</th><th>Device ID attendu</th><th>Sans réponse depuis</th><th>Essais</th><th>État</th></tr>${r.unanswered.map((e) => `<tr><td>${esc(e.address)}</td><td>${esc(e.network || "—")}</td><td>${esc(e.deviceId === "" || e.deviceId === undefined ? "—" : e.deviceId)}</td><td>${esc(this.fmtDate(e.firstMissedAt))}</td><td>${esc(e.attempts)}</td><td class="${e.status === "silent" ? "warn" : ""}">${e.status === "silent" ? "muette" : e.status === "answered" ? `répond : ${esc(e.answered.name || "(sans nom)")} #${esc(e.answered.deviceId)}` : "créé dans Spinal"}</td></tr>`).join("")}</table>` : ""}
         <h2>Commandes testées (${r.writes.length})</h2>
         <table><tr><th>Heure</th><th>Automate</th><th>Objet</th><th>Valeur</th><th>Priorité</th><th>Résultat</th></tr>${r.writes.map((w) => `<tr><td>${new Date(w.t).toLocaleTimeString("fr-FR")}</td><td>${esc(w.device)} #${esc(w.deviceId)}</td><td>${esc(w.object)} ${esc(w.point)}</td><td>${esc(w.value)}</td><td>P${esc(w.priority)}</td><td class="${w.result === "success" ? "" : "crit"}">${w.result === "success" ? "OK" : esc(w.error || w.result)}</td></tr>`).join("") || '<tr><td colspan="6">Aucune commande testée pendant la session</td></tr>'}</table>
         </body></html>`;

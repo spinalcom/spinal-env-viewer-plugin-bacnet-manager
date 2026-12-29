@@ -2,6 +2,19 @@
 
 ## Non publié
 
+### Commissioning : analyse sans gel, gardée entre onglets, IP sans réponse
+- Analyse sur un gros site : plus de gel du navigateur. Les onglets et la liste des automates comptaient les points en relisant toutes les listes (≈ 10 ms à chaque changement, répétés pour chaque automate) ; ils utilisent les décomptes, les points sont indexés, et la supervision / communication sont appliquées par lots (pause maximale mesurée : 260 ms → 81 ms sur 64 automates / 24 000 points).
+- L'analyse continue quand on change d'onglet (état gardé par l'assistant) ; message à la fin si l'onglet a été quitté.
+- Rapport : section « IP de découverte sans réponse » (IP, réseau, Device ID attendu, depuis, essais, état muette / répond / créé dans Spinal, « oublier »), constats, point de contrôle « Toutes les IP de découverte ont répondu », et dans le rapport imprimé.
+- Quand une IP suivie répond : message dans l'assistant (en direct ou à l'ouverture), pastille sur l'onglet Découverte et carte « N IP répondent maintenant » avec « Préparer leur découverte » (mode unicast pré-rempli).
+- Cibles : les adresses issues d'une plage ou d'un sous-réseau sont marquées (`range`), l'organ ne les suit pas.
+
+### Détail d'une variable : priorités de pilotage
+- Carte « Priorités de pilotage » sur les objets commandables : tableau Priority_Array lu sur l'automate via l'organ (lecture seule), priorité active, priorités masquées, valeur de repli (Relinquish_Default) ; les 16 priorités sur demande.
+- Relue automatiquement à l'ouverture et après une écriture ; « relire » à la demande.
+- Bouton « relâcher » sur chaque priorité occupée (sauf P6, Minimum On/Off, gérée par l'automate) : confirmation qui annonce la valeur qui s'appliquera ensuite, tableau relu renvoyé par l'organ, commande inscrite au journal de la session.
+- Nécessite un organ à jour : un ancien organ refuse la demande sans rien écrire (message « organ trop ancien »).
+
 ### Supervision : détail des valeurs de communication
 - Colonne « Communication » : état traduit (en ligne, dégradée, hors ligne, arrêtée, en attente) au lieu du code brut publié par l'organ, état du ping, points en échec ou temps de réponse.
 - Clic sur l'état : détail par automate (valeur publiée, signification) — dernière réponse, temps de réponse, points lus / en échec, taux de réussite, ping.

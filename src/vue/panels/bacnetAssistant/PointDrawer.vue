@@ -62,6 +62,50 @@
       </div>
       <p class="bxa-small bxa-muted" v-else>Objet non commandable ({{ type.label }}) : lecture seule.</p>
 
+      <div class="bxa-card bxa-mt bxa-prio" v-if="type.cmd">
+        <div class="bxa-row">
+          <h4>Priorités de pilotage</h4>
+          <span class="bxa-spacer"></span>
+          <span class="bxa-small bxa-muted" v-if="prio.data && !prio.loading">lu {{ fmtTime(prio.data.readAt) }}</span>
+          <button class="bxa-link" type="button" :disabled="prio.loading" @click="loadPriorities">{{ prio.loading ? "lecture…" : "relire" }}</button>
+        </div>
+        <p class="bxa-small bxa-error" v-if="prio.error">Lecture impossible : {{ prio.error }}</p>
+        <p class="bxa-small bxa-muted" v-else-if="prio.loading && !prio.data">Lecture du tableau de priorités (Priority_Array) sur l'automate…</p>
+        <template v-if="prio.data">
+          <p class="bxa-small bxa-prio-sum" v-if="prio.data.activePriority">
+            Valeur appliquée par <b>P{{ prio.data.activePriority }}</b><span v-if="PRIO_LABELS[prio.data.activePriority]"> ({{ PRIO_LABELS[prio.data.activePriority] }})</span> :
+            <b>{{ fmtPrio(activeSlot.value) }}</b>
+          </p>
+          <p class="bxa-small bxa-prio-sum" v-else>Aucune priorité occupée : l'automate applique sa valeur de repli <b>{{ fmtPrio(prio.data.relinquishDefault) }}</b>.</p>
+          <table class="bxa-table bxa-prio-table">
+            <tbody>
+              <tr v-for="slot in shownSlots" :key="slot.priority" :class="{ active: slot.priority === prio.data.activePriority, free: slot.value === null }">
+                <td class="bxa-nowrap"><b>P{{ slot.priority }}</b></td>
+                <td class="bxa-muted">{{ PRIO_LABELS[slot.priority] || "" }}</td>
+                <td class="num">{{ slot.value === null ? "libre" : fmtPrio(slot.value) }}</td>
+                <td class="bxa-prio-flag"><span v-if="slot.priority === prio.data.activePriority" class="bxa-tag ok">active</span><span v-else-if="slot.value !== null" class="bxa-tag" title="Écrasée par une priorité plus forte (numéro plus petit)">masquée</span></td>
+                <td class="bxa-prio-act">
+                  <button v-if="slot.value !== null && slot.priority !== 6" type="button" class="bxa-link" :disabled="prio.loading || !!prio.releasing" :title="releaseTitle(slot)" @click="release(slot)">
+                    {{ prio.releasing === slot.priority ? "…" : "relâcher" }}
+                  </button>
+                  <span v-else-if="slot.value !== null" class="bxa-muted bxa-small" title="Minimum On/Off : gérée par l'automate lui-même">auto</span>
+                </td>
+              </tr>
+              <tr class="bxa-prio-default" :class="{ active: !prio.data.activePriority }">
+                <td class="bxa-nowrap"><b>Repli</b></td>
+                <td class="bxa-muted">Relinquish_Default</td>
+                <td class="num">{{ fmtPrio(prio.data.relinquishDefault) }}</td>
+                <td class="bxa-prio-flag"><span v-if="!prio.data.activePriority" class="bxa-tag ok">active</span></td>
+                <td></td>
+              </tr>
+            </tbody>
+          </table>
+          <button class="bxa-link bxa-small" type="button" @click="prio.all = !prio.all">
+            {{ prio.all ? "Masquer les priorités libres" : `Afficher les 16 priorités (${freeCount} libre(s))` }}
+          </button>
+        </template>
+      </div>
+
       <div class="bxa-card bxa-mt" v-if="history.length">
         <h4>Commandes de la session</h4>
         <div v-for="(w, i) in history" :key="i" class="bxa-small bxa-write">
@@ -90,7 +134,7 @@
 <script>
 import { fmtPoint, ago, objectType, unitShort } from "./store";
 
-const PRIO_LABELS = { 1: "Sécurité vie", 2: "Sécurité auto", 5: "Process critique", 8: "Manuel opérateur", 16: "Défaut" };
+const PRIO_LABELS = { 1: "Sécurité vie", 2: "Sécurité auto", 5: "Process critique", 6: "Minimum On/Off", 8: "Manuel opérateur", 16: "Défaut" };
 const RESULT = { pending: ["info", "en cours"], success: ["ok", "OK"], error: ["crit", "échec"] };
 
 export default {
@@ -100,7 +144,7 @@ export default {
     this.PRIO_LABELS = PRIO_LABELS;
     this.RESULT = RESULT;
     this.PRIORITIES = Array.from({ length: 16 }, (_, i) => i + 1).filter((p) => p !== 6); // 6 = Minimum On/Off, réservée
-    return { state: this.store.state, value: "", priority: 8, sending: false, stored: [], historyLoading: false, historyError: "", hover: null };
+    return { state: this.store.state, value: "", priority: 8, sending: false, stored: [], historyLoading: false, historyError: "", hover: null, prio: { data: null, loading: false, error: "", all: false, releasing: 0 } };
   },
   computed: {
     point() {
@@ -120,6 +164,19 @@ export default {
     },
     history() {
       return this.state.writes.filter((w) => w.pointId === this.state.drawer);
+    },
+    activeSlot() {
+      const d = this.prio.data;
+      return (d && d.slots.find((s) => s.priority === d.activePriority)) || { value: null };
+    },
+    /** priorités occupées, ou les 16 sur demande */
+    shownSlots() {
+      const d = this.prio.data;
+      if (!d) return [];
+      return this.prio.all ? d.slots : d.slots.filter((s) => s.value !== null);
+    },
+    freeCount() {
+      return this.prio.data ? this.prio.data.slots.filter((s) => s.value === null).length : 0;
     },
     hasRange() {
       return this.point.min !== undefined && this.point.min !== "" && this.point.max !== undefined && this.point.max !== "";
@@ -188,6 +245,8 @@ export default {
       handler() {
         if (!this.point) return;
         this.loadStored();
+        this.prio = { data: null, loading: false, error: "", all: false, releasing: 0 };
+        if (this.type.cmd) this.loadPriorities();
         const v = Number(this.point.value);
         if (this.type.kind === "binary") this.value = v ? "1" : "0";
         else this.value = Number.isFinite(v) && String(this.point.value) !== "" ? String(v) : "";
@@ -238,6 +297,51 @@ export default {
     close() {
       this.state.drawer = null;
     },
+    fmtPrio(value) {
+      return value === null || value === undefined ? "—" : fmtPoint(this.point, value);
+    },
+    /** valeur qui s'appliquera une fois la priorité relâchée */
+    afterRelease(slot) {
+      const d = this.prio.data;
+      const next = d.slots.find((s) => s.priority !== slot.priority && s.value !== null);
+      return next ? `P${next.priority} : ${this.fmtPrio(next.value)}` : `valeur de repli : ${this.fmtPrio(d.relinquishDefault)}`;
+    },
+    releaseTitle(slot) {
+      const masked = this.prio.data.activePriority !== slot.priority;
+      return masked ? "Libère cette priorité (masquée : la valeur appliquée ne change pas)" : `Libère cette priorité : l'automate appliquera ${this.afterRelease(slot)}`;
+    },
+    async release(slot) {
+      const id = this.state.drawer;
+      const name = this.point.name || this.type.short + this.point.instance;
+      const active = this.prio.data.activePriority === slot.priority;
+      const effect = active ? `La valeur appliquée deviendra ${this.afterRelease(slot)}.` : "Priorité masquée : la valeur appliquée ne change pas.";
+      if (!confirm(`Relâcher P${slot.priority} (${this.fmtPrio(slot.value)}) sur ${this.device ? this.device.name : "l'automate"} ?\n\n${name}\n${effect}`)) return;
+      this.prio.releasing = slot.priority;
+      this.prio.error = "";
+      try {
+        const data = await this.store.releasePriority(id, slot.priority);
+        if (this.state.drawer === id) this.prio.data = data;
+        this.store.notify(`P${slot.priority} relâchée`);
+      } catch (e) {
+        this.store.notify(`Relâchement refusé : ${e.message || e}`, true);
+        if (this.state.drawer === id) this.prio.error = e.message || String(e);
+      } finally {
+        if (this.state.drawer === id) this.prio.releasing = 0;
+      }
+    },
+    async loadPriorities() {
+      const id = this.state.drawer;
+      this.prio.loading = true;
+      this.prio.error = "";
+      try {
+        const data = await this.store.readPriorityArray(id);
+        if (this.state.drawer === id) this.prio.data = data;
+      } catch (e) {
+        if (this.state.drawer === id) this.prio.error = e.message || String(e);
+      } finally {
+        if (this.state.drawer === id) this.prio.loading = false;
+      }
+    },
     async send() {
       if (!this.valid || this.sending) return;
       const label = `${this.point.name || this.type.short + this.point.instance} ← ${this.value} (P${this.priority})`;
@@ -245,7 +349,10 @@ export default {
       this.sending = true;
       const entry = await this.store.run(() => this.store.write(this.state.drawer, Number(this.value), this.priority));
       this.sending = false;
-      if (entry && entry.result === "success") this.store.notify("Écriture acceptée par l'automate");
+      if (entry && entry.result === "success") {
+        this.store.notify("Écriture acceptée par l'automate");
+        this.loadPriorities();
+      }
       else if (entry) this.store.notify(`Écriture refusée : ${entry.error || "erreur"}`, true);
     },
   },
@@ -253,6 +360,15 @@ export default {
 </script>
 
 <style>
+.bxa-prio h4 { margin: 0; }
+.bxa-prio-sum { margin: 6px 0; }
+.bxa-prio-table { font-size: 12px; }
+.bxa-prio-table td { padding: 2px 6px; }
+.bxa-prio-table tr.free td { opacity: 0.5; }
+.bxa-prio-table tr.active td { background: rgba(105, 240, 174, 0.08); }
+.bxa-prio-table .bxa-prio-default td { border-top: 1px solid var(--bxa-line); }
+.bxa-prio-flag { width: 64px; text-align: right; }
+.bxa-prio-act { width: 58px; text-align: right; }
 .bxa-drawer {
   position: absolute; top: 0; right: 0; bottom: 0; width: min(420px, 100%); z-index: 20;
   background: #2b2b2b; border-left: 1px solid var(--bxa-line); box-shadow: -6px 0 18px rgba(0, 0, 0, 0.4);

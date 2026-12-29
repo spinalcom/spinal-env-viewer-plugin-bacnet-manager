@@ -4,6 +4,22 @@
       <!-- paramètres, en trois étapes -->
       <aside class="bxa-card bxa-steps">
         <div class="bxa-steps-body bxa-scroll">
+          <!-- IP d'anciennes découvertes unicast restées muettes, resondées par l'organ -->
+          <div class="bxa-followed" v-if="followed.answered.length || followed.silent.length">
+            <div class="bxa-followed-head">
+              <md-icon :class="followed.answered.length ? 'bxa-ok' : 'bxa-muted'">{{ followed.answered.length ? "notifications_active" : "hearing" }}</md-icon>
+              <b v-if="followed.answered.length">{{ followed.answered.length }} IP répond(ent) maintenant</b>
+              <span v-else>{{ followed.silent.length }} IP sans réponse surveillée(s) par l'organ</span>
+            </div>
+            <div v-for="e in followed.answered" :key="e.address" class="bxa-small">
+              {{ e.address }} — <b>{{ e.answered.name || "(sans nom)" }}</b> #{{ e.answered.deviceId }} <span class="bxa-muted">· {{ e.network }} · {{ fmtDate(e.answered.at) }}</span>
+            </div>
+            <div class="bxa-row bxa-small">
+              <button v-if="followed.answered.length" type="button" class="bxa-link" title="Mode unicast avec ces adresses : lancez ensuite « Découvrir » pour les créer" @click="prepareAnswered">Préparer leur découverte</button>
+              <span class="bxa-muted" v-if="followed.answered.length && followed.silent.length">· {{ followed.silent.length }} toujours muette(s)</span>
+              <span class="bxa-muted" v-else-if="!followed.answered.length">resondées toutes les 5 min · liste dans le rapport de commissioning</span>
+            </div>
+          </div>
           <h4 class="bxa-step"><span>1</span>Réseau Spinal</h4>
           <label class="bxa-label">
             <input class="bxa-input" v-model.trim="form.name" list="bxa-networks" placeholder="ex. GTB bâtiment A" :readonly="!!state.scope"
@@ -195,6 +211,11 @@ export default {
     };
   },
   computed: {
+    /** IP suivies par l'organ (hors celles déjà créées dans Spinal) */
+    followed() {
+      const list = this.store.unansweredList();
+      return { answered: list.filter((e) => e.status === "answered"), silent: list.filter((e) => e.status === "silent") };
+    },
     d() {
       return this.state.discovery;
     },
@@ -313,6 +334,24 @@ export default {
       this.sort = { key, dir: this.sort.key === key ? -this.sort.dir : 1 };
     },
     /** reprend les derniers réglages utilisés pour ce réseau, s'il y en a */
+    fmtDate(t) {
+      return t ? new Date(t).toLocaleString("fr-FR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
+    },
+    /** remplit le formulaire (unicast) avec les IP qui répondent maintenant : l'utilisateur lance « Découvrir » */
+    prepareAnswered() {
+      const list = this.followed.answered;
+      if (!list.length) return;
+      const network = list[0].network;
+      if (network && !this.state.scope) this.form.name = network;
+      this.form.mode = "unicast";
+      this.form.targets = list.filter((e) => !network || e.network === network).map((e) => `${e.address} ${e.answered.deviceId}`).join("\n");
+      if (list[0].settings) {
+        this.form.port = list[0].settings.port || this.form.port;
+        this.form.apduTimeout = list[0].settings.apduTimeout || this.form.apduTimeout;
+        if (list[0].settings.interface) this.form.interface = list[0].settings.interface;
+      }
+      this.store.notify("Adresses reprises en mode unicast : lancez « Découvrir » pour créer les automates");
+    },
     restoreSettings() {
       const saved = savedDiscovery(this.form.name);
       this.restored = !!saved;
@@ -393,6 +432,9 @@ export default {
 .bxa-card h4.bxa-step { display: flex; align-items: center; gap: 6px; margin: 0 0 4px; }
 .bxa-step > span { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 50%;
   background: var(--bxa-accent); color: #fff; font-size: 11px; font-weight: 600; }
+.bxa-followed { border: 1px solid var(--bxa-line); border-radius: 6px; padding: 6px 8px; margin-bottom: 10px; display: flex; flex-direction: column; gap: 3px; }
+.bxa-followed-head { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.bxa-followed-head .md-icon { font-size: 18px !important; width: 18px; min-width: 18px; height: 18px; }
 .bxa-targets-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; margin: 4px 0 2px; }
 .bxa-targets-head .md-button { margin: 0; min-width: 0; }
 .bxa-discover textarea { width: 100%; box-sizing: border-box; }
