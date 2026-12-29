@@ -30,8 +30,11 @@
               <span class="bxa-net-name">{{ n.name }}</span>
               <span class="bxa-badge">{{ n.devices.length }}</span>
             </button>
-            <button v-if="unloadedIn(n).length" class="bxa-tag warn bxa-tag-btn" :disabled="!batchCapable && busyAll" :title="unloadedIn(n).length + ' automate(s) dont les objets n\'ont jamais été lus : cliquer pour les lire'" @click="readMany(unloadedIn(n), 'force')">{{ unloadedIn(n).length }} non chargé(s)</button>
-            <button class="bxa-link" :disabled="!batchCapable && busyAll" :title="'Récupérer les variables des automates de ce réseau (' + READ_MODES[readMode] + ')'" @click="readMany(n.devices)">tout lire</button>
+            <bxa-menu class="bxa-net-menu" :title="'Lire les automates de « ' + n.name + ' »'">
+              <div class="bxa-menu-head">{{ n.name }}</div>
+              <button type="button" :disabled="!batchCapable && busyAll" :title="'Récupérer les variables des automates de ce réseau (' + READ_MODES[readMode] + ')'" @click="readMany(n.devices)"><i class="md-icon md-icon-font">sync</i> Tout lire ({{ n.devices.length }})</button>
+              <button type="button" :disabled="!unloadedIn(n).length || (!batchCapable && busyAll)" title="Automates dont les objets n'ont jamais été lus" @click="readMany(unloadedIn(n), 'force')"><i class="md-icon md-icon-font">cloud_download</i> Lire les non chargés ({{ unloadedIn(n).length }})</button>
+            </bxa-menu>
           </div>
           <button v-for="d in folded(n) ? [] : n.devices" :key="d.id" class="bxa-dev" :class="{ active: d.id === state.currentDevice }" @click="state.currentDevice = d.id">
             <span class="bxa-dev-name"><i class="bxa-dot" :class="supDot(d.id)" :title="supDotTitle(d.id)"></i>{{ d.name || "(sans nom)" }}</span>
@@ -53,50 +56,45 @@
     <!-- points -->
     <section class="bxa-points" v-if="device">
       <div class="bxa-devhead">
-        <div>
+        <div class="bxa-devtitle" :title="device.description || ''">
           <b>{{ device.name || "(sans nom)" }}</b>
-          <span class="bxa-muted"> #{{ device.deviceId }} · {{ device.address }}<span v-if="device.sadr"> · MS/TP {{ device.sadr.net }}:{{ (device.sadr.adr || []).join(".") }}</span> · {{ device.networkName }}</span>
-          <div class="bxa-small bxa-muted" v-if="device.description">{{ device.description }}</div>
-          <!-- supervision de l'automate : état, démarrer / arrêter, historique, indicateurs, profil -->
-          <div class="bxa-supbar">
-            <template v-if="mon">
-              <span class="bxa-pill" :class="mon.busy ? 'pending' : mon.monitored ? 'ok' : ''">{{ mon.busy ? "…" : mon.monitored ? "Supervision en cours" : "Supervision arrêtée" }}</span>
-              <template v-if="mon.profile">
-                <md-button v-if="mon.monitored" class="md-icon-button md-dense" title="Arrêter la supervision" :disabled="mon.busy" @click="monitor('stop')"><md-icon>stop</md-icon></md-button>
-                <md-button v-else class="md-icon-button md-dense" :title="`Démarrer la supervision — historique « ${timeSeriesLabel(shownTimeSeries)} »`" :disabled="mon.busy" @click="monitor('start', shownTimeSeries)"><md-icon>play_arrow</md-icon></md-button>
-                <bxa-menu :disabled="mon.busy" :title="'Historique : ' + timeSeriesLabel(shownTimeSeries)">
-                  <template #trigger>{{ timeSeriesShort(shownTimeSeries) }} <i class="md-icon md-icon-font md-theme-default">arrow_drop_down</i></template>
-                  <div class="bxa-menu-head">Historique</div>
-                  <button v-for="o in TIME_SERIES" :key="o.value" type="button" :class="{ on: shownTimeSeries === o.value }" @click="setTimeSeries(o.value)">{{ o.label }}</button>
-                  <template v-if="mon.monitored">
-                    <hr />
-                    <button type="button" @click="monitor('restart')"><i class="md-icon md-icon-font">replay</i> Redémarrer la supervision</button>
-                  </template>
-                </bxa-menu>
-                <span class="bxa-sep-dot"></span>
+          <span class="bxa-muted"> #{{ device.deviceId }} · {{ device.address }}<span v-if="device.sadr"> · MS/TP {{ device.sadr.net }}:{{ (device.sadr.adr || []).join(".") }}</span></span>
+        </div>
+        <span class="bxa-spacer"></span>
+        <!-- supervision de l'automate : état, démarrer / arrêter, réglages dans le menu ⋯ -->
+        <div class="bxa-supbar">
+          <template v-if="mon">
+            <span class="bxa-pill" v-if="mon.profile || mon.busy" :class="mon.busy ? 'pending' : mon.monitored ? 'ok' : ''" :title="monTitle">{{ mon.busy ? "…" : mon.monitored ? "Supervisé" : "Arrêté" }}</span>
+            <template v-if="mon.profile">
+              <md-button v-if="mon.monitored" class="md-icon-button md-dense" title="Arrêter la supervision" :disabled="mon.busy" @click="monitor('stop')"><md-icon>stop</md-icon></md-button>
+              <md-button v-else class="md-icon-button md-dense" :title="`Démarrer la supervision — historique « ${timeSeriesLabel(shownTimeSeries)} »`" :disabled="mon.busy" @click="monitor('start', shownTimeSeries)"><md-icon>play_arrow</md-icon></md-button>
+              <bxa-menu :disabled="mon.busy" title="Historique, indicateurs, redémarrage">
+                <div class="bxa-menu-head">Historique</div>
+                <button v-for="o in TIME_SERIES" :key="o.value" type="button" :class="{ on: shownTimeSeries === o.value }" @click="setTimeSeries(o.value)">{{ o.label }}</button>
+                <hr />
+                <div class="bxa-menu-head">Indicateurs</div>
                 <button
                   v-for="k in INDICATORS"
                   :key="k.kind"
-                  class="bxa-chip"
+                  type="button"
                   :class="{ on: (mon.indicators || {})[k.kind] }"
-                  :disabled="mon.busy || !mon.hasListener"
-                  :aria-pressed="String(!!(mon.indicators || {})[k.kind])"
-                  :title="mon.hasListener ? `${k.help} — cliquer pour ${(mon.indicators || {})[k.kind] ? 'désactiver' : 'activer'}` : 'Démarrez d\'abord la supervision de cet automate'"
+                  :disabled="!mon.hasListener"
+                  :title="mon.hasListener ? k.help : 'Démarrez d\'abord la supervision de cet automate'"
                   @click="monitor('indicator', { kind: k.kind, enabled: !(mon.indicators || {})[k.kind] })"
-                >{{ k.short }}</button>
-                <span class="bxa-sep-dot"></span>
-                <button class="bxa-link" type="button" :title="'Profil de supervision lié : ' + mon.profile" @click="pane = 'profile'">profil « {{ mon.profile }} »</button>
-              </template>
-              <button v-else-if="!mon.busy" class="bxa-tag warn bxa-tag-btn" type="button" title="Aucun profil : choisir les points à superviser et leur fréquence" @click="pane = 'profile'">aucun profil · créer</button>
+                >{{ k.label }}</button>
+                <template v-if="mon.monitored">
+                  <hr />
+                  <button type="button" @click="monitor('restart')"><i class="md-icon md-icon-font">replay</i> Redémarrer la supervision</button>
+                </template>
+              </bxa-menu>
             </template>
-            <span v-else class="bxa-small bxa-muted">Lecture de l'état de supervision…</span>
-          </div>
+            <button v-else-if="!mon.busy" class="bxa-tag warn bxa-tag-btn" type="button" title="Aucun profil : choisir les points à superviser et leur fréquence" @click="pane = 'profile'">aucun profil · créer</button>
+          </template>
+          <span v-else class="bxa-small bxa-muted">…</span>
         </div>
-        <span class="bxa-spacer"></span>
-        <md-icon v-if="sup.profile && sup.profile.shared > 1" class="bxa-shared" :title="`Profil « ${sup.profile.name} » partagé par ${sup.profile.shared} automates : un réglage de fréquence s'applique à tous`">group</md-icon>
         <span class="bxa-split">
-          <md-button class="md-raised md-primary md-dense" :disabled="reading || !types.length" :title="'Relecture complète de cet automate — types : ' + typesLabel" @click="readMany([device], 'force')">
-            <md-icon>sync</md-icon> {{ reading ? "Récupération…" : "Récupérer les variables" }}
+          <md-button class="md-primary md-dense" :disabled="reading || !types.length" :title="'Relecture complète de cet automate (Récupérer les variables) — types : ' + typesLabel" @click="readMany([device], 'force')">
+            <md-icon>sync</md-icon> {{ reading ? "Lecture…" : "Relire" }}
           </md-button>
           <bxa-menu keep-open btn-class="bxa-split-more" :title="'Types d\'objets à récupérer : ' + typesLabel">
             <template #trigger><i class="md-icon md-icon-font md-theme-default">arrow_drop_down</i></template>
@@ -107,23 +105,21 @@
           </bxa-menu>
         </span>
       </div>
-      <div class="bxa-small bxa-error" v-if="!types.length">Aucun type d'objet à récupérer : choisissez-en au moins un (menu ▾ à côté de « Récupérer les variables »).</div>
+      <div class="bxa-small bxa-error" v-if="!types.length">Aucun type d'objet à récupérer : choisissez-en au moins un (menu ▾ à côté de « Relire »).</div>
 
       <nav class="bxa-subtabs">
         <button type="button" :class="{ active: pane === 'points' }" @click="pane = 'points'">Points <span class="bxa-badge" v-if="points.length">{{ points.length }}</span></button>
-        <button type="button" :class="{ active: pane === 'profile' }" title="Profil de supervision : points supervisés et fréquences" @click="pane = 'profile'">Profil</button>
+        <button type="button" :class="{ active: pane === 'profile' }" :title="profileTabTitle" @click="pane = 'profile'">Profil<span class="bxa-muted" v-if="sup.profile && sup.profile.shared > 1"> (partagé)</span></button>
       </nav>
 
       <profile-drawer v-if="pane === 'profile'" inline :store="store" :device-id="device.id" @close="pane = 'points'" />
 
       <template v-if="pane === 'points'">
-      <div class="bxa-progress" v-if="reading">
+      <div class="bxa-progress" v-if="reading" :title="'L\'organ ' + (curRead.label || 'lit l\'automate') + '…'">
         <div v-if="curRead.progress >= 0" :style="{ width: curRead.progress + '%' }"></div>
         <div v-else class="bxa-indeterminate"></div>
       </div>
-      <div class="bxa-small bxa-muted" v-if="reading">L'organ {{ curRead.label }}…</div>
-      <div class="bxa-small bxa-error" v-else-if="curRead.ok === false">Dernière lecture en échec : {{ curRead.label }}</div>
-      <div class="bxa-small bxa-muted" v-else-if="curRead.skipped">Dernière lecture : {{ curRead.label }} — « Récupérer les variables » force la relecture.</div>
+      <div class="bxa-small bxa-error" v-if="!reading && curRead.ok === false && points.length">Dernière lecture en échec : {{ curRead.label }}</div>
 
       <div class="bxa-toolbar" v-if="points.length">
         <input class="bxa-input bxa-search" type="search" v-model="filter" placeholder="Filtrer (nom, objet, groupe)…" />
@@ -135,14 +131,7 @@
           <option value="cmd">Commandables</option>
           <option value="empty">Sans valeur</option>
         </select>
-        <select class="bxa-inline" v-if="sup.profile && filtered.length" :disabled="supBusy" title="Fréquence de supervision de tous les points affichés (filtre)" @change="setSupervision(filtered, $event.target.value); $event.target.value = ''">
-          <option value="">Fréquence des {{ filtered.length }} point(s)…</option>
-          <option v-for="o in supOptions" :key="o.value" :value="o.value">{{ o.label }}</option>
-        </select>
         <md-button class="md-icon-button md-dense" title="Exporter les points en CSV" @click="exportCsv"><md-icon>file_download</md-icon></md-button>
-      </div>
-      <div class="bxa-small bxa-muted" v-if="points.length && !sup.loading && !sup.profile">
-        Aucun profil de supervision : <button class="bxa-link" @click="pane = 'profile'">créer le profil</button> en choisissant les points à superviser et leur fréquence.
       </div>
 
       <!-- automate non chargé : ses objets n'ont jamais été lus -->
@@ -183,7 +172,7 @@
         @open="open"
         @set="setSupervision"
       />
-      <div class="bxa-small bxa-muted" v-if="points.length">{{ filtered.length }} / {{ points.length }} point(s) — valeurs mises à jour en temps réel depuis le Hub.</div>
+      <div class="bxa-small bxa-muted" v-if="points.length && filtered.length !== points.length">{{ filtered.length }} / {{ points.length }} points affichés</div>
       </template>
     </section>
     <section class="bxa-points bxa-empty" v-else>Sélectionnez un automate.</section>
@@ -254,11 +243,11 @@ export default {
     supFamilies() {
       return usesFamilies(this.sup.profile);
     },
-    /** libellé « Famille · 1 min » de chaque famille du profil lié */
+    /** fréquence (« 1 min ») de chaque famille du profil lié */
     familyLabels() {
       const intervals = (this.sup.profile && this.sup.profile.intervals) || {};
       const labels = {};
-      for (const [category, value] of Object.entries(intervals)) labels[category] = "Famille · " + intervalLabel(value);
+      for (const [category, value] of Object.entries(intervals)) labels[category] = intervalLabel(value);
       return labels;
     },
     batchCapable() {
@@ -277,6 +266,18 @@ export default {
     /** historique : celui de l'automate s'il a déjà été supervisé, sinon celui qui sera appliqué au démarrage */
     shownTimeSeries() {
       return this.mon && this.mon.hasListener ? this.mon.timeSeries : this.startTimeSeries;
+    },
+    /** détail de la supervision au survol de l'état */
+    monTitle() {
+      const m = this.mon;
+      if (!m || !m.profile) return "";
+      const on = INDICATORS.filter((k) => (m.indicators || {})[k.kind]).map((k) => k.short);
+      return `Profil « ${m.profile} » · historique ${timeSeriesShort(this.shownTimeSeries)} · indicateurs : ${on.length ? on.join(", ") : "aucun"}`;
+    },
+    profileTabTitle() {
+      const p = this.sup.profile;
+      if (!p) return "Profil de supervision : points supervisés et fréquences";
+      return p.shared > 1 ? `Profil « ${p.name} », partagé par ${p.shared} automates : un réglage s'applique à tous` : `Profil « ${p.name} » : points supervisés et fréquences`;
     },
     typesLabel() {
       if (this.types.length === SENSOR_TYPES.length) return "tous";
@@ -397,8 +398,9 @@ export default {
 .bxa-net-toggle:hover { color: #fff; }
 .bxa-net-toggle .md-icon { margin: 0; flex: 0 0 auto; font-size: 18px !important; width: 18px; min-width: 18px; height: 18px; }
 .bxa-net-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bxa-net .bxa-link { flex: 0 0 auto; }
-.bxa-net .bxa-link { text-transform: none; letter-spacing: 0; font-size: 11px; }
+.bxa-net-menu { flex: 0 0 auto; text-transform: none; letter-spacing: 0; opacity: 0; transition: opacity 0.12s; }
+.bxa-net:hover .bxa-net-menu, .bxa-net:focus-within .bxa-net-menu, .bxa-net-menu .bxa-menu-btn[aria-expanded="true"] { opacity: 1; }
+.bxa-net-menu .bxa-menu-btn { padding: 1px 3px; }
 .bxa-dev {
   display: grid; grid-template-columns: 1fr auto; grid-template-rows: auto auto; width: 100%; text-align: left;
   background: none; border: 0; border-radius: 4px; padding: 5px 6px; color: inherit; font: inherit; cursor: pointer;
@@ -411,11 +413,13 @@ export default {
 .bxa-points { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
 .bxa-devhead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: 0 0 auto; }
 .bxa-devhead .md-button { margin: 0; }
-.bxa-supbar { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin-top: 4px; font-size: 12px; }
+.bxa-devhead .bxa-split .bxa-split-more { background: none; color: var(--bxa-accent); border-left: 1px solid var(--bxa-line); }
+.bxa-devhead .bxa-split .bxa-split-more:hover, .bxa-devhead .bxa-split .bxa-split-more[aria-expanded="true"] { background: var(--bxa-hover); }
+.bxa-devtitle { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bxa-supbar { display: flex; align-items: center; gap: 2px; font-size: 12px; }
 .bxa-supbar .md-button { margin: 0; }
+.bxa-supbar .bxa-tag-btn { margin: 0 4px; }
 .bxa-supbar .bxa-menu-btn { font-size: 12px; color: var(--bxa-muted); }
-.bxa-supbar .bxa-chip { margin-right: 0; }
-.bxa-sep-dot { width: 3px; height: 3px; border-radius: 50%; background: var(--bxa-muted); margin: 0 4px; opacity: 0.6; }
 .bxa-subtabs { display: flex; gap: 2px; border-bottom: 1px solid var(--bxa-line); flex: 0 0 auto; }
 .bxa-subtabs button { background: none; border: 0; border-bottom: 2px solid transparent; padding: 6px 12px; color: var(--bxa-muted); font: inherit; cursor: pointer; display: flex; align-items: center; gap: 6px; }
 .bxa-subtabs button:hover { color: #fff; }
@@ -424,7 +428,6 @@ export default {
 .bxa-dot.ok { background: var(--bxa-ok); }
 .bxa-dot.off { background: var(--bxa-muted); opacity: 0.6; }
 .bxa-dot.none { border: 1px solid var(--bxa-warn); }
-.bxa-shared { color: var(--bxa-warn) !important; font-size: 20px !important; cursor: help; }
 .bxa-clickable { cursor: pointer; }
 .bxa-tag-btn { background: none; cursor: pointer; font: inherit; font-size: 10px; margin-left: auto; margin-right: 6px; }
 .bxa-tag-btn:disabled { cursor: default; opacity: 0.6; }
@@ -449,7 +452,9 @@ export default {
 .bxa-batch .bxa-row { gap: 6px; }
 .bxa-ok-text { color: var(--bxa-ok); }
 .bxa-chev { color: var(--bxa-muted) !important; font-size: 18px !important; }
-.bxa-chart-btn { border: 0; background: none; padding: 0 2px; cursor: pointer; vertical-align: middle; opacity: 0.55; }
-.bxa-chart-btn:hover { opacity: 1; }
+.bxa-chart-btn { border: 0; background: none; padding: 0 2px; cursor: pointer; vertical-align: middle; opacity: 0; }
+tr:hover .bxa-chart-btn, .bxa-chart-btn:focus-visible { opacity: 0.6; }
+.bxa-chart-btn:hover { opacity: 1 !important; }
+.bxa-cmd { font-size: 14px !important; width: 14px; min-width: 14px; height: 14px; margin: 0 0 0 4px; vertical-align: -2px; color: var(--bxa-info) !important; cursor: help; }
 .bxa-chart-btn .md-icon { color: var(--bxa-accent) !important; font-size: 18px !important; }
 </style>

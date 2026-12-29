@@ -68,3 +68,35 @@ export function savedCollapsed() {
 export function saveCollapsed(collapsed) {
   write(COLLAPSED_KEY, JSON.stringify(Object.keys(collapsed).filter((id) => collapsed[id])));
 }
+
+/** derniers réglages de découverte, par nom de réseau (casse ignorée) */
+const DISCOVERY_KEY = "bacnetAssistant.discovery";
+const DISCOVERY_FIELDS = ["mode", "targets", "interface", "port", "apduTimeout", "address"];
+const DISCOVERY_MAX = 30;
+
+function readDiscovery() {
+  try {
+    const all = JSON.parse(read(DISCOVERY_KEY) || "{}");
+    return all && typeof all === "object" && !Array.isArray(all) ? all : {};
+  } catch (e) {
+    return {};
+  }
+}
+export function savedDiscovery(networkName) {
+  const key = String(networkName || "").trim().toLowerCase();
+  const saved = key && readDiscovery()[key];
+  if (!saved || typeof saved !== "object") return null;
+  const out = {};
+  for (const f of DISCOVERY_FIELDS) if (typeof saved[f] === "string") out[f] = saved[f];
+  return out;
+}
+export function saveDiscovery(networkName, form) {
+  const key = String(networkName || "").trim().toLowerCase();
+  if (!key) return;
+  const all = readDiscovery();
+  delete all[key];
+  all[key] = Object.fromEntries(DISCOVERY_FIELDS.map((f) => [f, String(form[f] == null ? "" : form[f])]));
+  const keys = Object.keys(all); // ordre d'insertion : les plus anciens d'abord
+  for (const k of keys.slice(0, Math.max(0, keys.length - DISCOVERY_MAX))) delete all[k];
+  write(DISCOVERY_KEY, JSON.stringify(all));
+}

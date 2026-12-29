@@ -34,7 +34,7 @@ export function createStore() {
 		scope: null, // { id, name } du sous-réseau d'ouverture : seul affiché ; null = tout l'organ
 		networks: [], // réseaux affichés (portée)
 		devices: [], // automates affichés (portée)
-		knownDevices: [], // { deviceId, networkName } de tout l'organ : évite de recréer un automate d'un autre réseau
+		knownDevices: [], // { id, deviceId, name, networkName, signature } de tout l'organ : automates déjà connus, automates identiques
 		collapsed: {}, // network id -> true si ses automates sont repliés dans la liste
 		currentDevice: "",
 		pointsLoading: {},
@@ -167,7 +167,7 @@ export function createStore() {
 			}
 			const order = new Map(networks.map((n, i) => [n.id, i]));
 			devices.sort((a, b) => order.get(a.networkId) - order.get(b.networkId) || a.deviceId - b.deviceId);
-			state.knownDevices = devices.map((d) => ({ deviceId: d.deviceId, networkName: d.networkName }));
+			state.knownDevices = devices.map((d) => ({ id: d.id, deviceId: d.deviceId, name: d.name, networkName: d.networkName, signature: d.signature || "" }));
 			state.networks = networksInScope(networks, state.scope);
 			const shown = new Set(state.networks.map((n) => n.id));
 			state.devices = devices.filter((d) => shown.has(d.networkId));
@@ -479,6 +479,49 @@ export function createStore() {
 		 * - sinon : nouveau profil `name`, créé à partir des points de l'automate.
 		 * `settings` : { `${typeId}_${instance}`: "family" | "COV" | 0 | ms } ; `intervals` : intervalles par famille.
 		 */
+		/** automates de tout l'organ ayant exactement les mêmes objets (signature posée par l'organ), sauf lui-même */
+		identicalDevices(deviceId) {
+			const self = state.knownDevices.find((d) => d.id === deviceId);
+			if (!self || !self.signature) return [];
+			return state.knownDevices.filter((d) => d.id !== deviceId && d.signature === self.signature);
+		},
+
+		signatureOf(deviceId) {
+			const self = state.knownDevices.find((d) => d.id === deviceId);
+			return self ? self.signature : "";
+		},
+
+		/**
+		 * Lie le profil aux automates (profil partagé) ; `start` : démarre ensuite la supervision de ceux affichés.
+		 * Renvoie le nombre d'automates nouvellement liés.
+		 */
+		async shareProfile(profileId, deviceIds, { start = false, timeSeries } = {}) {
+			const linked = await hub.linkProfileToDevices(ctx, profileId, deviceIds);
+			const shown = deviceIds.filter((id) => store.device(id));
+			if (shown.length) {
+				await store.loadMonitoring(shown);
+				shown.forEach((id) => state.supervision[id] && store.loadPointSupervision(id));
+				if (start) await store.monitorAction("start", shown.filter((id) => state.monitoring[id] && !state.monitoring[id].monitored), timeSeries);
+			}
+			store.notify(`Profil lié à ${linked} automate(s)${start && shown.length ? ", supervision démarrée" : ""}`);
+			return linked;
+		},
+
+		setProfileTemplate(profileId, enabled, signature) {
+			hub.setProfileTemplate(profileId, enabled, signature);
+			store.notify(enabled ? "Profil modèle : l'organ le liera aux automates identiques qu'il lira" : "Ce profil n'est plus le modèle des automates identiques");
+		},
+
+		readSupervisionRules() {
+			return hub.readSupervisionRules();
+		},
+
+		async saveSupervisionRules(rules) {
+			const saved = await hub.saveSupervisionRules(rules);
+			store.notify(saved.length ? `${saved.length} règle(s) de supervision enregistrée(s) : l'organ les applique aux nouveaux points` : "Règles de supervision supprimées");
+			return saved;
+		},
+
 		async saveProfile(deviceId, { profileId, name, settings, intervals, startMonitoring = false, timeSeries, onProgress } = {}) {
 			const device = store.device(deviceId);
 			if (!device) throw new Error("Automate introuvable");

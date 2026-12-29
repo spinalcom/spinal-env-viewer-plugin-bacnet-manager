@@ -2,6 +2,7 @@
  * Faux Hub pour le banc de prévisualisation : même interface que src/vue/panels/bacnetAssistant/hub.js,
  * données simulées (un organ, deux réseaux, quelques automates, valeurs qui évoluent).
  */
+import { parseRules, serializeRules } from "../../src/vue/panels/bacnetAssistant/supervisionRules";
 export const DISCOVER_STATES = {
 	initial: "initial", readyToDiscover: "readyToDiscover", discovering: "discovering", discovered: "discovered",
 	readyToCreate: "readyToCreate", creating: "creating", created: "created", error: "error", timeout: "timeout",
@@ -14,8 +15,8 @@ const networks = [
 	{ id: "net-b", name: "Chaufferie" },
 ];
 const devices = [
-	{ id: "dev-1", networkId: "net-a", name: "CTA-01", deviceId: 1001, address: "192.168.10.21", vendorId: 5, description: "Centrale de traitement d'air RDC" },
-	{ id: "dev-2", networkId: "net-a", name: "CTA-02", deviceId: 1002, address: "192.168.10.22", vendorId: 5, description: "" },
+	{ id: "dev-1", networkId: "net-a", name: "CTA-01", deviceId: 1001, address: "192.168.10.21", vendorId: 5, description: "Centrale de traitement d'air RDC", signature: "sig-cta" },
+	{ id: "dev-2", networkId: "net-a", name: "CTA-02", deviceId: 1002, address: "192.168.10.22", vendorId: 5, description: "", signature: "sig-cta" },
 	{ id: "dev-3", networkId: "net-a", name: "", deviceId: 1003, address: "192.168.10.23", vendorId: 7, description: "" },
 	{ id: "dev-4", networkId: "net-b", name: "CHAUD-01", deviceId: 2001, address: "192.168.20.5", vendorId: 24, sadr: { net: 2001, adr: [12] }, description: "Régulation chaudières" },
 ];
@@ -312,10 +313,38 @@ export async function countPoints(deviceId) {
 }
 const profId = (name) => "prof:" + name;
 const usersOf = (name) => Object.keys(monitoring).filter((id) => monitoring[id] && monitoring[id].profile === name);
+const templates = {}; // nom du profil -> signature (profil modèle des automates identiques)
 async function describe(name) {
 	const users = usersOf(name);
 	const owner = users.find((id) => autoProfiles[id]) || "";
-	return { id: profId(name), name, auto: !!owner, intervals: owner ? autoProfiles[owner] : null, shared: users.length, owner };
+	return { id: profId(name), name, auto: !!owner, intervals: owner ? autoProfiles[owner] : null, shared: users.length, owner, template: !!templates[name], templateSignature: templates[name] || "" };
+}
+export async function linkProfileToDevices(ctx, profileId, deviceIds) {
+	await wait(300);
+	const name = profileId.slice(5);
+	let linked = 0;
+	for (const id of deviceIds) {
+		const m = monitoring[id] || (monitoring[id] = { profile: "", monitored: false, timeSeries: "none" });
+		if (m.profile === name) continue;
+		m.profile = name;
+		linked++;
+	}
+	return linked;
+}
+export function setProfileTemplate(profileId, enabled, signature) {
+	const name = profileId.slice(5);
+	if (enabled) templates[name] = signature || "";
+	else delete templates[name];
+}
+let rulesText = "";
+export async function readSupervisionRules() {
+	await wait(80);
+	return parseRules(rulesText);
+}
+export async function saveSupervisionRules(rules) {
+	await wait(150);
+	rulesText = serializeRules(rules);
+	return parseRules(rulesText);
 }
 export async function listProfiles() {
 	await wait(100);

@@ -38,7 +38,21 @@ async function profileContext(profile) {
 	return byType[0] || SpinalGraphService.addContext(PROFILE_CONTEXT_NAME, PROFILE_CONTEXT_TYPE);
 }
 
-function setInfo(node, key, value) {
+/** Contexte des profils s'il existe déjà (sans en créer) */
+export async function findProfileContext() {
+	const graph = SpinalGraphService.getGraph();
+	const contexts = graph ? await graph.getChildren(["hasContext"]) : [];
+	const found = contexts.find((c) => c.getType().get() === PROFILE_CONTEXT_TYPE);
+	if (found) SpinalGraphService._addNode(found);
+	return found;
+}
+
+/** Contexte des profils (créé s'il n'existe pas) */
+export function getProfileContext() {
+	return profileContext();
+}
+
+export function setInfo(node, key, value) {
 	if (node.info[key]) node.info[key].set(value);
 	else node.info.add_attr({ [key]: value });
 }

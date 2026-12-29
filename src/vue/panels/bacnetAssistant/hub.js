@@ -18,6 +18,8 @@ import { STATES as DISCOVER_STATES } from "spinal-connector-service";
 import utilities from "../../../js/utilities";
 import { writeProfile, linkProfile, linkedProfile, autoIntervalsOf, updateProfileIntervals as writeIntervals, readPointSupervision, setPointSupervision as writePointSupervision, savePointSettings, listProfiles as listProfileNodes } from "./profileWriter";
 import { categoryOfItemType } from "./profilePlan";
+import { findProfileContext, getProfileContext, setInfo } from "./profileWriter";
+import { parseRules, serializeRules, RULES_INFO_KEY } from "./supervisionRules";
 import { isListenerMonitored } from "../../../js/monitoringActionState";
 import { getTimeSeriesMode, setListenerTimeSeries } from "../../../js/timeSeriesModes";
 import { SpinalServiceTimeseries } from "spinal-model-timeseries";
@@ -117,6 +119,7 @@ export async function loadDevices(network) {
 			sadr: info.SADR && typeof info.SADR === "object" ? info.SADR : null,
 			vendorId: info.vendorId,
 			description: info.description || "",
+			signature: info.objectSignature || "", // signature des objets, posée par l'organ : automates identiques
 		};
 	});
 }
@@ -505,6 +508,8 @@ async function describeProfile(profile) {
 		intervals,
 		shared: users.length,
 		owner: profile.info.sourceDevice ? profile.info.sourceDevice.get() : "",
+		template: !!(profile.info.template && profile.info.template.get()),
+		templateSignature: profile.info.templateSignature ? profile.info.templateSignature.get() : "",
 	};
 }
 
@@ -540,6 +545,50 @@ export async function saveProfile({ context }, device, { profileId, name, plan, 
 		profiles.delete(device.id);
 	}
 	return Object.assign(result, { profileId: profile.getId().get(), linked: !alreadyLinked });
+}
+
+/**
+ * Lie le profil à chacun des automates (profil partagé), comme « Link to profile ».
+ * Le profil lié jusque-là à ces automates est remplacé.
+ */
+export async function linkProfileToDevices({ context }, profileId, deviceIds) {
+	const profile = getNode(profileId);
+	if (!profile) throw new Error("profil introuvable dans le graphe");
+	let linked = 0;
+	for (const id of deviceIds) {
+		const deviceNode = getNode(id);
+		if (!deviceNode) continue;
+		const current = await linkedProfile(deviceNode);
+		if (current && current.getId().get() === profileId) continue;
+		await linkProfile(context.getId().get(), deviceNode, profile);
+		profiles.delete(id);
+		linked++;
+	}
+	return linked;
+}
+
+/**
+ * Profil modèle des automates identiques : l'organ liera ce profil aux automates de même signature
+ * qu'il lira plus tard, au lieu de leur créer un profil.
+ */
+export function setProfileTemplate(profileId, enabled, signature) {
+	const profile = getNode(profileId);
+	if (!profile) throw new Error("profil introuvable dans le graphe");
+	setInfo(profile, "template", !!enabled);
+	if (enabled) setInfo(profile, "templateSignature", signature || "");
+}
+
+/** Règles de supervision du site (voir supervisionRules.js) */
+export async function readSupervisionRules() {
+	const context = await findProfileContext();
+	const attr = context && context.info[RULES_INFO_KEY];
+	return parseRules(attr ? attr.get() : "");
+}
+
+export async function saveSupervisionRules(rules) {
+	const context = await getProfileContext();
+	setInfo(context, RULES_INFO_KEY, serializeRules(rules));
+	return parseRules(context.info[RULES_INFO_KEY].get());
 }
 
 /** Règle la supervision de points de l'automate (clés `${typeId}_${instance}`) : "family", "COV", 0 ou ms */

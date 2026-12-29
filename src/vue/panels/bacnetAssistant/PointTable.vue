@@ -6,11 +6,11 @@ Composant à part : le défilement ne redessine qu'elle, pas tout l'onglet (list
   <div class="bxa-table-wrap bxa-vtable" ref="scroller" @scroll="onScroll">
     <table class="bxa-table">
       <colgroup>
-        <col style="width: 96px" /><col /><col style="width: 110px" /><col style="width: 130px" />
-        <col v-if="sup.profile" style="width: 170px" /><col style="width: 34px" />
+        <col style="width: 92px" /><col /><col style="width: 130px" />
+        <col v-if="sup.profile" style="width: 120px" /><col style="width: 34px" />
       </colgroup>
       <thead>
-        <tr><th>Objet</th><th>Nom</th><th>Groupe</th><th class="num">Valeur</th><th v-if="sup.profile" :title="'Fréquence de lecture par l\'organ (profil « ' + sup.profile.name + ' ») : cliquer pour la changer'">Supervision</th><th></th></tr>
+        <tr><th>Objet</th><th>Nom</th><th class="num">Valeur</th><th v-if="sup.profile" :title="'Fréquence de lecture par l\'organ (profil « ' + sup.profile.name + ' ») : cliquer pour la changer'">Supervision</th><th></th></tr>
       </thead>
       <tbody>
         <tr v-if="view.start" class="bxa-spacer" :style="{ height: view.start * ROW_H + 'px' }"><td :colspan="cols"></td></tr>
@@ -63,7 +63,7 @@ export default {
   },
   computed: {
     cols() {
-      return this.sup.profile ? 6 : 5;
+      return this.sup.profile ? 5 : 4;
     },
     view() {
       const total = this.points.length;
@@ -106,7 +106,7 @@ export default {
     },
     familyLabel(p) {
       const def = PROFILE_OBJECT_TYPES[p.typeId];
-      return (def && this.familyLabels[def.category]) || "Famille · —";
+      return (def && this.familyLabels[def.category]) || "—";
     },
   },
 };

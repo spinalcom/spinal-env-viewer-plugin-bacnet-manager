@@ -2,6 +2,31 @@
 
 ## Non publié
 
+### Automates & points allégé
+- En-tête de l'automate sur une ligne : nom, « #id · IP » (description en info-bulle), état « Supervisé / Arrêté » avec ▶/■, menu « ⋯ » (historique, indicateurs BACnet/Ping, redémarrage), bouton « Relire » discret.
+- Sous-onglet « Profil (partagé) » à la place du lien vers le profil et de l'icône de partage.
+- Tableau : colonne « Groupe » retirée (dans l'info-bulle du nom et la fiche du point), « cmd » devenu une icône, fréquence seule (« 30 s ») avec « Famille » en info-bulle, icône historique au survol.
+- Réglage groupé des fréquences retiré de la barre d'outils (il reste dans l'onglet Profil) ; pied de tableau seulement quand un filtre masque des points ; seul un échec de lecture reste affiché en permanence.
+- Liste des automates : « tout lire » et « lire les non chargés » dans un menu « ⋯ » au survol du réseau.
+
+### Page de découverte plus claire
+- Volet de gauche en trois étapes (Réseau, Méthode, Lancer) ; le bouton « Découvrir » reste visible en bas, avec la raison s'il est grisé.
+- Import Excel et glisser-déposer uniquement sous « Liste d'adresses » ; l'explication des colonnes passe dans une info-bulle.
+- Résumé cliquable au-dessus des résultats : « Tous / Nouveaux / Déjà dans Spinal » (remplace la case « Masquer »).
+- Constructeur en clair pour les fabricants courants (« Siemens (7) »), « #id » sinon ; recherche aussi sur le constructeur.
+- Tri en cliquant sur les en-têtes (Device ID, Nom, Adresse dans l'ordre numérique, Constructeur).
+- Derniers réglages (méthode, cibles, options du client) retenus par réseau dans le navigateur et repris à la sélection du réseau.
+
+### Profil partagé entre automates identiques, règles de supervision du site
+- **Automates identiques** (mêmes objets, mêmes noms, d'après la signature posée par l'organ) : carte dans l'éditeur de profil.
+  - « Appliquer ce profil à ces automates… » : liste à cocher (« déjà lié », « remplace … »), démarrage de la supervision en option. Les automates sont liés au même profil : un réglage s'applique à tous.
+  - Après l'enregistrement d'un profil : bouton « Appliquer aux N automate(s) identique(s)… ».
+  - Case « Modèle pour les automates identiques » : l'organ lie ce profil aux automates identiques qu'il lira plus tard.
+- **Règles de supervision du site** (onglet Organ) : nom contenant des textes, type de points, fréquence ; ordre modifiable ; règles proposées pour démarrer. L'organ les applique aux nouveaux points des profils automatiques.
+- Éditeur de profil : bouton « Règles du site », qui donne aux points sélectionnés (ou affichés) la fréquence des règles, à vérifier puis enregistrer.
+- Même logique des règles côté Studio et organ (`supervisionRules.js` / `supervisionRules.ts`), tests dans les deux.
+
+
 ### Automates & points : supervision et profil de l'automate sur place
 - Bandeau de supervision sous le nom de l'automate :
   - état, ▶ / ■, historique (menu : appliqué tout de suite si l'automate a déjà été supervisé, sinon au démarrage ; « Redémarrer » pendant la supervision) ;

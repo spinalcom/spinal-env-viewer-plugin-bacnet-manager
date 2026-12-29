@@ -35,6 +35,41 @@
           <div class="bxa-small bxa-warn-text" v-if="hadFamilies">Ce profil avait des fréquences par famille : elles sont reprises point par point, et les familles ne seront plus utilisées après l'enregistrement.</div>
         </div>
 
+        <!-- automates identiques : même profil partagé -->
+        <div class="bxa-card bxa-twins" v-if="identical.length">
+          <div class="bxa-row">
+            <h4>{{ identical.length }} automate(s) identique(s)</h4>
+            <span class="bxa-small bxa-muted" :title="identical.map((d) => d.name || '#' + d.deviceId).join(', ')">mêmes objets, mêmes noms : {{ twinsPreview }}</span>
+          </div>
+          <template v-if="linkedId && target === linkedId">
+            <div class="bxa-small bxa-warn-text" v-if="unsaved">Modifications non enregistrées : enregistrez-les d'abord, sinon les automates identiques recevront le profil tel qu'il est enregistré.</div>
+            <div class="bxa-row bxa-wrap" v-if="!shareOpen">
+              <md-button class="md-dense" :disabled="busy || sharing" @click="openShare"><md-icon>call_split</md-icon> Appliquer ce profil à ces automates…</md-button>
+            </div>
+            <div v-else class="bxa-share">
+              <div class="bxa-share-list">
+                <label v-for="d in identical" :key="d.id" class="bxa-share-item" :class="{ done: sharesProfile(d) }">
+                  <input type="checkbox" :checked="sharesProfile(d) || !!shareSel[d.id]" :disabled="sharing || sharesProfile(d)" @change="$set(shareSel, d.id, $event.target.checked)" />
+                  <span>{{ d.name || "(sans nom)" }}</span>
+                  <small class="bxa-muted">#{{ d.deviceId }} · {{ d.networkName }}</small>
+                  <small v-if="sharesProfile(d)" class="bxa-ok-text">déjà lié</small>
+                  <small v-else-if="currentProfileOf(d)" class="bxa-warn-text" :title="'Profil lié actuellement : ' + currentProfileOf(d)">remplace « {{ currentProfileOf(d) }} »</small>
+                </label>
+              </div>
+              <label class="bxa-small"><input type="checkbox" v-model="shareStart" :disabled="sharing" /> Démarrer la supervision (historique « {{ timeSeriesLabel }} »)</label>
+              <div class="bxa-row">
+                <md-button class="md-raised md-primary md-dense" :disabled="sharing || !shareIds.length" @click="share">{{ sharing ? "Liaison…" : `Lier ${shareIds.length} automate(s)` }}</md-button>
+                <md-button class="md-dense" :disabled="sharing" @click="shareOpen = false">Annuler</md-button>
+              </div>
+            </div>
+            <label class="bxa-small bxa-template">
+              <input type="checkbox" :checked="isTemplate" :disabled="busy || templateBusy" @change="setTemplate($event.target.checked)" />
+              Modèle pour les automates identiques : l'organ liera ce profil à ceux qu'il lira plus tard
+            </label>
+          </template>
+          <div class="bxa-small bxa-muted" v-else>Enregistrez d'abord le profil de cet automate pour l'appliquer aux automates identiques.</div>
+        </div>
+
         <!-- points -->
         <div class="bxa-card">
           <h4>Points</h4>
@@ -62,6 +97,7 @@
               <option value="">Autre…</option>
               <option v-for="o in OTHER" :key="o.value" :value="o.value">{{ o.label }}</option>
             </select>
+            <button class="bxa-chip" :disabled="busy || !targetKeys.length || !rules.length" :title="rules.length ? 'Fréquences données par les règles de supervision du site (onglet Organ)' : 'Aucune règle de supervision : définissez-les dans l\'onglet Organ'" @click="applyRules">Règles du site</button>
             <span class="bxa-custom">
               <input class="bxa-input" type="number" min="1" step="1" v-model.number="customValue" :disabled="busy || !targetKeys.length" placeholder="ex. 45" @keyup.enter="applyCustom" />
               <select class="bxa-inline" v-model="customUnit" :disabled="busy || !targetKeys.length">
@@ -134,6 +170,7 @@
         <p class="bxa-small bxa-muted" v-else>Supervision arrêtée : démarrez-la {{ inline ? "avec ▶ en haut" : "depuis l'onglet Supervision" }}.</p>
         <md-button class="md-dense" @click="$emit('close')">{{ inline ? "Voir les points" : "Fermer" }}</md-button>
         <md-button class="md-dense" v-if="inline" @click="init">Modifier à nouveau</md-button>
+        <md-button class="md-dense md-primary" v-if="identical.length" @click="shareAfterSave"><md-icon>call_split</md-icon> Appliquer aux {{ identical.length }} automate(s) identique(s)…</md-button>
       </div>
     </div>
   </aside>
@@ -143,6 +180,7 @@
 import { countByCategory, defaultProfileName, intervalKey, intervalLabel, usesFamilies, NO_FAMILY_INTERVALS, PROFILE_CATEGORIES, PROFILE_INTERVALS, PROFILE_OBJECT_TYPES } from "./profilePlan";
 import { objectType } from "./store";
 import ProfileRow from "./ProfileRow.vue";
+import { ruleIntervalFor } from "./supervisionRules";
 import { savedTimeSeries, timeSeriesLabel } from "./prefs";
 
 const ROW_H = 30; // hauteur fixe d'une ligne (px) : seules les lignes visibles sont dessinées
@@ -194,6 +232,12 @@ export default {
       doneTotal: 0,
       error: "",
       result: null,
+      rules: [], // règles de supervision du site
+      shareOpen: false,
+      shareSel: {}, // automates identiques cochés
+      shareStart: true,
+      sharing: false,
+      templateBusy: false,
     };
   },
   computed: {
@@ -302,6 +346,10 @@ export default {
         .map(([k, n]) => `${n} à ${this.fmt(k)}`);
       return { on, parts };
     },
+    /** réglages modifiés depuis la lecture du profil */
+    unsaved() {
+      return !!this.saved && this.snapshot() !== this.saved;
+    },
     dirty() {
       return this.hadFamilies || this.snapshot() !== this.saved;
     },
@@ -312,6 +360,21 @@ export default {
     saveLabel() {
       if (!this.target) return "Créer et lier le profil";
       return this.target === this.linkedId ? "Enregistrer" : "Enregistrer et lier";
+    },
+    /** automates de l'organ ayant exactement les mêmes objets */
+    identical() {
+      return this.store.identicalDevices(this.deviceId);
+    },
+    twinsPreview() {
+      const names = this.identical.map((d) => d.name || "#" + d.deviceId);
+      return names.slice(0, 4).join(", ") + (names.length > 4 ? ` +${names.length - 4}` : "");
+    },
+    shareIds() {
+      return this.identical.filter((d) => this.shareSel[d.id] && !this.sharesProfile(d)).map((d) => d.id);
+    },
+    isTemplate() {
+      const p = this.profiles.find((x) => x.id === this.linkedId);
+      return !!(p && p.template);
     },
     progress() {
       return this.doneTotal ? Math.round((100 * this.done) / this.doneTotal) : 0;
@@ -410,6 +473,60 @@ export default {
       for (const k of this.targetKeys) next[k] = key;
       this.settings = next;
     },
+    /** fréquences des règles du site pour les points visés (sélection, sinon points affichés) */
+    applyRules() {
+      if (!this.rules.length) return;
+      const byKey = new Map(this.rows.map((r) => [r.key, r]));
+      const next = Object.assign({}, this.settings);
+      for (const k of this.targetKeys) {
+        const r = byKey.get(k);
+        if (r) next[k] = ruleIntervalFor(this.rules, r);
+      }
+      this.settings = next;
+    },
+    /** profil lié à un automate identique (connu si l'automate est affiché) */
+    currentProfileOf(d) {
+      const m = this.store.state.monitoring[d.id];
+      return m ? m.profile : "";
+    },
+    sharesProfile(d) {
+      return !!this.linkedName && this.currentProfileOf(d) === this.linkedName;
+    },
+    async shareAfterSave() {
+      await this.init();
+      if (this.linkedId) this.openShare();
+    },
+    openShare() {
+      const sel = {};
+      this.identical.forEach((d) => (sel[d.id] = !this.sharesProfile(d)));
+      this.shareSel = sel;
+      this.shareOpen = true;
+    },
+    async share() {
+      this.sharing = true;
+      try {
+        await this.store.shareProfile(this.linkedId, this.shareIds, { start: this.shareStart, timeSeries: savedTimeSeries() });
+        this.profiles = await this.store.listProfiles().catch(() => this.profiles);
+        this.shareOpen = false;
+      } catch (e) {
+        console.error(e);
+        this.error = "Liaison impossible : " + (e.message || e);
+      } finally {
+        this.sharing = false;
+      }
+    },
+    async setTemplate(enabled) {
+      this.templateBusy = true;
+      try {
+        this.store.setProfileTemplate(this.linkedId, enabled, this.store.signatureOf(this.deviceId));
+        const p = this.profiles.find((x) => x.id === this.linkedId);
+        if (p) p.template = enabled;
+      } catch (e) {
+        this.error = e.message || String(e);
+      } finally {
+        this.templateBusy = false;
+      }
+    },
     applyCustom() {
       if (this.customMs && this.targetKeys.length) this.applySelected(this.customMs);
     },
@@ -417,12 +534,16 @@ export default {
       return JSON.stringify([this.target, this.rows.map((r) => this.settings[r.key])]);
     },
     async init() {
-      Object.assign(this, { loading: true, appliedFor: "", profiles: [], linkedId: "", target: "", name: defaultProfileName(this.device), result: null, error: "", busy: false, done: 0, filter: "", selected: {}, lastIndex: -1 });
+      Object.assign(this, { shareOpen: false, loading: true, appliedFor: "", profiles: [], linkedId: "", target: "", name: defaultProfileName(this.device), result: null, error: "", busy: false, done: 0, filter: "", selected: {}, lastIndex: -1 });
       const id = this.deviceId;
       if (!id) return;
       try {
         if (!this.store.state.points[id]) await this.store.loadPoints(id);
-        const [profiles, current] = await Promise.all([this.store.listProfiles().catch(() => []), this.store.readProfileSupervision(id)]);
+        const [profiles, current, rules] = await Promise.all([this.store.listProfiles().catch(() => []), this.store.readProfileSupervision(id), this.store.readSupervisionRules().catch(() => [])]);
+        this.rules = rules;
+        // profil des automates identiques affichés (« déjà lié », « remplace … »)
+        const twins = this.store.identicalDevices(id).map((d) => d.id).filter((x) => this.store.device(x) && !this.store.state.monitoring[x]);
+        if (twins.length) this.store.loadMonitoring(twins);
         if (id !== this.deviceId) return;
         this.profiles = profiles;
         this.linkedId = current.profile ? current.profile.id : "";
@@ -514,6 +635,12 @@ export default {
 .bxa-chip { font: inherit; font-size: 12px; padding: 3px 9px; border-radius: 12px; border: 1px solid var(--bxa-line); background: rgba(255, 255, 255, 0.04); color: inherit; cursor: pointer; }
 .bxa-chip:hover:not(:disabled) { border-color: var(--bxa-accent, #448aff); }
 .bxa-chip:disabled { opacity: 0.45; cursor: default; }
+.bxa-twins h4 { margin: 0 8px 0 0; }
+.bxa-share { margin: 6px 0; }
+.bxa-share-list { max-height: 180px; overflow: auto; border: 1px solid var(--bxa-line); border-radius: 4px; padding: 4px 6px; margin-bottom: 6px; }
+.bxa-share-item { display: flex; align-items: center; gap: 8px; padding: 2px 0; cursor: pointer; }
+.bxa-share-item.done { opacity: 0.7; cursor: default; }
+.bxa-template { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
 .bxa-custom { display: inline-flex; align-items: center; gap: 4px; }
 .bxa-custom input.bxa-input { width: 68px; }
 .bxa-prof-table { height: 50vh; min-height: 240px; overflow: auto; border: 1px solid var(--bxa-line); border-radius: 4px; contain: strict; }

@@ -1,6 +1,8 @@
 <template>
   <div class="bxa-tab bxa-scroll">
     <div class="bxa-organ-grid">
+      <rules-card :store="store" />
+
       <div class="bxa-card">
         <h4>Organ</h4>
         <table class="bxa-table bxa-props">
@@ -51,10 +53,13 @@
 </template>
 
 <script>
+import RulesCard from "./RulesCard.vue";
+
 const HIDDEN = new Set(["name", "type", "id", "restart", "bacnetFeatures"]);
 
 export default {
   name: "OrganTab",
+  components: { RulesCard },
   props: { store: { type: Object, required: true } },
   data() {
     return { state: this.store.state };

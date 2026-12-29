@@ -1,68 +1,74 @@
 <template>
   <div class="bxa-tab bxa-discover">
     <div class="bxa-discover-grid">
-      <!-- paramètres -->
-      <aside class="bxa-card bxa-scroll">
-        <label class="bxa-label">Réseau Spinal
-          <input class="bxa-input" v-model.trim="form.name" list="bxa-networks" placeholder="ex. GTB bâtiment A" :readonly="!!state.scope" :title="state.scope ? 'Assistant ouvert depuis ce sous-réseau : les automates y seront créés' : ''" />
-          <datalist id="bxa-networks"><option v-for="n in state.networks" :key="n.id" :value="n.name"></option></datalist>
-          <span class="bxa-small" :class="existingNetwork ? 'bxa-info-text' : 'bxa-muted'">
-            {{ existingNetwork ? `Réseau existant (${existingNetwork.devices} automate(s)) : les nouveaux y seront ajoutés` : "Un nouveau réseau sera créé" }}
-          </span>
-        </label>
-
-        <h4 class="bxa-mt">Méthode</h4>
-        <div class="bxa-methods">
-          <label v-for="m in METHODS" :key="m.id" :class="{ on: form.mode === m.id }">
-            <input type="radio" :value="m.id" v-model="form.mode" />
-            <span><b>{{ m.label }}</b><small>{{ m.hint }}</small></span>
+      <!-- paramètres, en trois étapes -->
+      <aside class="bxa-card bxa-steps">
+        <div class="bxa-steps-body bxa-scroll">
+          <h4 class="bxa-step"><span>1</span>Réseau Spinal</h4>
+          <label class="bxa-label">
+            <input class="bxa-input" v-model.trim="form.name" list="bxa-networks" placeholder="ex. GTB bâtiment A" :readonly="!!state.scope"
+                   :title="state.scope ? 'Assistant ouvert depuis ce sous-réseau : les automates y seront créés' : ''" @change="restoreSettings" />
+            <datalist id="bxa-networks"><option v-for="n in state.networks" :key="n.id" :value="n.name"></option></datalist>
+            <span class="bxa-small" :class="existingNetwork ? 'bxa-info-text' : 'bxa-muted'">
+              {{ existingNetwork ? `Réseau existant (${existingNetwork.devices} automate(s)) : les nouveaux y seront ajoutés` : form.name ? "Un nouveau réseau sera créé" : "Choisissez un réseau existant ou donnez un nouveau nom" }}
+            </span>
+            <span class="bxa-small bxa-muted" v-if="restored">Derniers réglages de ce réseau repris</span>
           </label>
-        </div>
 
-        <div class="bxa-import">
-          <md-button class="md-dense" :disabled="importing || discovering" @click="$refs.excel.click()">
-            <md-icon>file_upload</md-icon> {{ importing ? "Lecture…" : "Importer un fichier Excel" }}
-          </md-button>
-          <span class="bxa-small bxa-muted">.xlsx avec les colonnes « Address » et « Device ID » (Port et BBMD facultatifs)</span>
-          <input ref="excel" type="file" hidden :accept="EXCEL_ACCEPT" @change="onFile" />
-        </div>
-        <div class="bxa-small bxa-info-text" v-if="imported">{{ imported }}</div>
+          <h4 class="bxa-step bxa-mt"><span>2</span>Méthode</h4>
+          <div class="bxa-methods">
+            <label v-for="m in METHODS" :key="m.id" :class="{ on: form.mode === m.id }">
+              <input type="radio" :value="m.id" v-model="form.mode" />
+              <span><b>{{ m.label }}</b><small>{{ m.hint }}</small></span>
+            </label>
+          </div>
 
-        <template v-if="form.mode === 'unicast'">
-          <label class="bxa-label">Cibles <span class="bxa-muted">une par ligne — IP[:port] [deviceId]</span>
-            <textarea rows="6" v-model="form.targets" :placeholder="TARGETS_HINT"
-                      :class="{ 'bxa-drop': dragging }"
+          <template v-if="form.mode === 'unicast'">
+            <div class="bxa-targets-head">
+              <span>Cibles <span class="bxa-muted">— une par ligne</span></span>
+              <md-button class="md-dense" :disabled="importing || discovering" @click="$refs.excel.click()">
+                <md-icon>file_upload</md-icon> {{ importing ? "Lecture…" : "Excel" }}
+                <md-tooltip md-direction="top">Fichier .xlsx avec les colonnes « Address » et « Device ID » (Port et BBMD facultatifs). Vous pouvez aussi le déposer dans la zone de texte.</md-tooltip>
+              </md-button>
+              <input ref="excel" type="file" hidden :accept="EXCEL_ACCEPT" @change="onFile" />
+            </div>
+            <textarea rows="6" v-model="form.targets" :placeholder="TARGETS_HINT" :class="{ 'bxa-drop': dragging }"
                       @dragover.prevent="dragging = true" @dragleave="dragging = false" @drop.prevent="onDrop"></textarea>
-          </label>
-          <div class="bxa-small" :class="parsed.targets.length ? 'bxa-muted' : 'bxa-error'">
-            {{ parsed.targets.length }} cible(s)<span v-if="bbmdCount"> dont {{ bbmdCount }} BBMD</span>
-          </div>
-          <ul class="bxa-errors" v-if="parsed.errors.length">
-            <li v-for="(e, i) in parsed.errors.slice(0, 5)" :key="i">{{ e }}</li>
-          </ul>
-        </template>
+            <div class="bxa-small bxa-info-text" v-if="imported">{{ imported }}</div>
+            <div class="bxa-small" :class="parsed.targets.length || !form.targets ? 'bxa-muted' : 'bxa-error'">
+              {{ parsed.targets.length }} cible(s)<span v-if="bbmdCount"> dont {{ bbmdCount }} BBMD</span>
+              <span v-if="!form.targets"> — IP, IP:port, plage (…20-40), réseau (/24), « bbmd IP »</span>
+            </div>
+            <ul class="bxa-errors" v-if="parsed.errors.length">
+              <li v-for="(e, i) in parsed.errors.slice(0, 5)" :key="i">{{ e }}</li>
+            </ul>
+          </template>
 
-        <details>
-          <summary>Options du client BACnet</summary>
-          <label class="bxa-label">Interface réseau <span class="bxa-muted">vide = toutes</span>
-            <input class="bxa-input" v-model.trim="form.interface" placeholder="ex. eth0 ou 192.168.1.5" />
-          </label>
-          <div class="bxa-two">
-            <label class="bxa-label">Port UDP<input class="bxa-input" type="number" v-model="form.port" /></label>
-            <label class="bxa-label">Timeout APDU (ms)<input class="bxa-input" type="number" v-model="form.apduTimeout" /></label>
-          </div>
-          <label class="bxa-label" v-if="form.mode === 'broadcast'">Adresse de broadcast <span class="bxa-muted">vide = toutes les interfaces</span>
-            <input class="bxa-input" v-model.trim="form.address" placeholder="ex. 192.168.1.255" />
-          </label>
-        </details>
-
-        <div class="bxa-row bxa-mt">
-          <md-button class="md-raised md-primary" :disabled="!canDiscover" @click="discover">
-            <md-icon>wifi_tethering</md-icon> {{ discovering ? "Découverte…" : "Découvrir" }}
-          </md-button>
-          <md-button v-if="discovering" class="md-accent" @click="store.cancelDiscovery()">Arrêter</md-button>
+          <details class="bxa-mt">
+            <summary>Options du client BACnet <span class="bxa-muted" v-if="optionsSummary">— {{ optionsSummary }}</span></summary>
+            <label class="bxa-label">Interface réseau <span class="bxa-muted">vide = toutes</span>
+              <input class="bxa-input" v-model.trim="form.interface" placeholder="ex. eth0 ou 192.168.1.5" />
+            </label>
+            <div class="bxa-two">
+              <label class="bxa-label">Port UDP<input class="bxa-input" type="number" v-model="form.port" /></label>
+              <label class="bxa-label">Timeout APDU (ms)<input class="bxa-input" type="number" v-model="form.apduTimeout" /></label>
+            </div>
+            <label class="bxa-label" v-if="form.mode === 'broadcast'">Adresse de broadcast <span class="bxa-muted">vide = toutes les interfaces</span>
+              <input class="bxa-input" v-model.trim="form.address" placeholder="ex. 192.168.1.255" />
+            </label>
+          </details>
         </div>
-        <p class="bxa-small bxa-muted" v-if="!form.name">Donnez un nom de réseau pour lancer la découverte.</p>
+
+        <div class="bxa-steps-foot">
+          <h4 class="bxa-step"><span>3</span>Lancer</h4>
+          <div class="bxa-row">
+            <md-button class="md-raised md-primary" :disabled="!canDiscover" @click="discover">
+              <md-icon>wifi_tethering</md-icon> {{ discovering ? "Découverte…" : "Découvrir" }}
+            </md-button>
+            <md-button v-if="discovering" class="md-accent" @click="store.cancelDiscovery()">Arrêter</md-button>
+          </div>
+          <p class="bxa-small bxa-muted" v-if="blocker">{{ blocker }}</p>
+        </div>
       </aside>
 
       <!-- résultats -->
@@ -79,16 +85,24 @@
 
         <template v-if="d.devices.length">
           <div class="bxa-toolbar">
-            <input class="bxa-input bxa-search" type="search" v-model="filter" placeholder="Filtrer (nom, IP, ID)…" />
-            <label class="bxa-check"><input type="checkbox" v-model="hideKnown" /> Masquer ceux déjà dans Spinal ({{ knownCount }})</label>
+            <span class="bxa-show">
+              <button v-for="v in VIEWS" :key="v.id" class="bxa-chip" :class="{ on: view === v.id }" :disabled="!counts[v.id] && view !== v.id" @click="view = v.id">
+                {{ v.label }} {{ counts[v.id] }}
+              </button>
+            </span>
+            <input class="bxa-input bxa-search" type="search" v-model="filter" placeholder="Filtrer (nom, IP, ID, constructeur)…" />
           </div>
 
           <div class="bxa-table-wrap">
             <table class="bxa-table">
               <thead>
                 <tr>
-                  <th><input type="checkbox" :checked="allChecked" :disabled="!creatable" @change="toggleAll($event.target.checked)" /></th>
-                  <th class="num">Device ID</th><th>Nom</th><th>Adresse</th><th>Constructeur</th><th>Spinal</th>
+                  <th><input type="checkbox" :checked="allChecked" :disabled="!creatable || !filtered.length" @change="toggleAll($event.target.checked)" /></th>
+                  <th v-for="c in COLUMNS" :key="c.id" :class="[c.cls, 'bxa-sortable', { sorted: sort.key === c.id }]" @click="sortBy(c.id)"
+                      :aria-sort="sort.key === c.id ? (sort.dir > 0 ? 'ascending' : 'descending') : 'none'">
+                    {{ c.label }}<md-icon class="bxa-sort-icon">{{ sort.key === c.id && sort.dir < 0 ? "arrow_downward" : "arrow_upward" }}</md-icon>
+                  </th>
+                  <th>Spinal</th>
                 </tr>
               </thead>
               <tbody>
@@ -97,12 +111,13 @@
                   <td class="num"><b>{{ x.deviceId }}</b></td>
                   <td>{{ x.name || "(sans nom)" }}<br v-if="x.description" /><small>{{ x.description }}</small></td>
                   <td>{{ x.address }}<br v-if="sadr(x)" /><small v-if="sadr(x)">MS/TP {{ sadr(x) }}</small></td>
-                  <td>{{ x.vendorId != null ? "#" + x.vendorId : "" }}</td>
+                  <td>{{ vendorLabel(x.vendorId) }}</td>
                   <td>
                     <span class="bxa-tag info" v-if="known(x)" :title="'Réseau ' + known(x)">déjà dans {{ known(x) }}</span>
                     <span class="bxa-tag ok" v-else>nouveau</span>
                   </td>
                 </tr>
+                <tr v-if="!filtered.length"><td colspan="6" class="bxa-muted bxa-none">Aucun automate ne correspond au filtre.</td></tr>
               </tbody>
             </table>
           </div>
@@ -128,8 +143,17 @@
 <script>
 import spinalExcelManager from "spinal-env-viewer-plugin-excel-manager-service";
 import { parseTargets, excelToTargetLines, DISCOVER } from "./store";
+import { vendorLabel } from "./vendors";
+import { savedDiscovery, saveDiscovery } from "./prefs";
 
 const TARGETS_HINT = "192.168.1.10\n192.168.1.11:47809  1001\n192.168.1.20-40\n10.0.5.0/24\nbbmd 10.0.0.1";
+const DEFAULTS = { port: "47808", apduTimeout: "3000" };
+
+/** adresse IPv4 comparable (10.0.0.9 avant 10.0.0.10) ; le reste tel quel */
+function addressKey(address) {
+  const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)(?::(\d+))?/.exec(String(address || ""));
+  return m ? m.slice(1).map((n) => String(n || 0).padStart(5, "0")).join(".") : String(address || "");
+}
 
 export default {
   name: "DiscoverTab",
@@ -140,22 +164,29 @@ export default {
     this.EXCEL_ACCEPT = ".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
     this.METHODS = [
       { id: "broadcast", label: "Broadcast", hint: "Who-Is sur toutes les interfaces réseau de l'organ" },
-      { id: "unicast", label: "Liste d'adresses", hint: "Who-Is ciblé : IP, plages, BBMD" },
+      { id: "unicast", label: "Liste d'adresses", hint: "Who-Is ciblé : IP, plages, BBMD, import Excel" },
+    ];
+    this.VIEWS = [
+      { id: "all", label: "Tous" },
+      { id: "new", label: "Nouveaux" },
+      { id: "known", label: "Déjà dans Spinal" },
+    ];
+    this.COLUMNS = [
+      { id: "deviceId", label: "Device ID", cls: "num" },
+      { id: "name", label: "Nom" },
+      { id: "address", label: "Adresse" },
+      { id: "vendor", label: "Constructeur" },
     ];
     const ctx = this.store.params();
+    const name = (ctx.networkInfo && ctx.networkInfo.name) || "";
+    const saved = savedDiscovery(name);
     return {
       state: this.store.state,
-      form: {
-        name: (ctx.networkInfo && ctx.networkInfo.name) || "",
-        mode: "broadcast",
-        targets: "",
-        interface: "",
-        port: "47808",
-        apduTimeout: "3000",
-        address: "",
-      },
+      form: Object.assign({ name, mode: "broadcast", targets: "", interface: "", port: DEFAULTS.port, apduTimeout: DEFAULTS.apduTimeout, address: "" }, saved),
+      restored: !!saved,
       filter: "",
-      hideKnown: false,
+      view: "all",
+      sort: { key: "deviceId", dir: 1 },
       selected: [],
       now: Date.now(),
       importing: false,
@@ -195,15 +226,35 @@ export default {
       for (const x of this.state.knownDevices) map.set(Number(x.deviceId), x.networkName);
       return map;
     },
-    knownCount() {
-      return this.d.devices.filter((x) => this.known(x)).length;
+    counts() {
+      const known = this.d.devices.filter((x) => this.known(x)).length;
+      return { all: this.d.devices.length, new: this.d.devices.length - known, known };
     },
     filtered() {
       const f = this.filter.toLowerCase();
-      return [...this.d.devices]
-        .sort((a, b) => a.deviceId - b.deviceId)
-        .filter((x) => !this.hideKnown || !this.known(x))
-        .filter((x) => !f || [x.name, x.address, x.deviceId, x.description].join(" ").toLowerCase().includes(f));
+      const { key, dir } = this.sort;
+      const value = (x) =>
+        key === "deviceId" ? Number(x.deviceId) : key === "address" ? addressKey(x.address) : key === "vendor" ? vendorLabel(x.vendorId).toLowerCase() : String(x.name || "").toLowerCase();
+      return this.d.devices
+        .filter((x) => this.view === "all" || (this.view === "known") === !!this.known(x))
+        .filter((x) => !f || [x.name, x.address, x.deviceId, x.description, vendorLabel(x.vendorId)].join(" ").toLowerCase().includes(f))
+        .map((x) => ({ x, v: value(x) }))
+        .sort((a, b) => (a.v < b.v ? -dir : a.v > b.v ? dir : Number(a.x.deviceId) - Number(b.x.deviceId)))
+        .map((e) => e.x);
+    },
+    optionsSummary() {
+      const parts = [];
+      if (this.form.interface) parts.push(this.form.interface);
+      if (String(this.form.port) !== DEFAULTS.port) parts.push("port " + this.form.port);
+      if (String(this.form.apduTimeout) !== DEFAULTS.apduTimeout) parts.push(this.form.apduTimeout + " ms");
+      if (this.form.mode === "broadcast" && this.form.address) parts.push(this.form.address);
+      return parts.join(", ");
+    },
+    blocker() {
+      if (this.discovering || this.d.state === DISCOVER.creating) return "";
+      if (!this.form.name) return "Donnez un nom de réseau (étape 1).";
+      if (this.form.mode === "unicast" && !this.parsed.targets.length) return "Ajoutez au moins une cible (étape 2).";
+      return "";
     },
     allChecked() {
       return this.filtered.length > 0 && this.filtered.every((x) => this.selected.includes(x._key));
@@ -227,11 +278,15 @@ export default {
       const ctx = this.store.params();
       if (loading || this.prefilledFor === ctx) return;
       this.prefilledFor = ctx;
-      if (ctx.networkInfo && ctx.networkInfo.name) this.form.name = ctx.networkInfo.name;
+      if (ctx.networkInfo && ctx.networkInfo.name) {
+        this.form.name = ctx.networkInfo.name;
+        this.restoreSettings();
+      }
     },
     // par défaut on ne sélectionne que les automates absents du graphe
     "d.devices"(list) {
       this.selected = list.filter((x) => !this.known(x)).map((x) => x._key);
+      if (!list.length) this.view = "all";
     },
     discovering: {
       immediate: true,
@@ -245,6 +300,7 @@ export default {
     clearInterval(this.timer);
   },
   methods: {
+    vendorLabel,
     known(x) {
       return this.knownIndex.get(Number(x.deviceId));
     },
@@ -252,6 +308,15 @@ export default {
       const s = x.SADR || x.sadr;
       if (!s || typeof s !== "object") return "";
       return `${s.net}:${Array.isArray(s.adr) ? s.adr.join(".") : s.adr}`;
+    },
+    sortBy(key) {
+      this.sort = { key, dir: this.sort.key === key ? -this.sort.dir : 1 };
+    },
+    /** reprend les derniers réglages utilisés pour ce réseau, s'il y en a */
+    restoreSettings() {
+      const saved = savedDiscovery(this.form.name);
+      this.restored = !!saved;
+      if (saved) Object.assign(this.form, saved);
     },
     toggleAll(on) {
       const keys = this.filtered.map((x) => x._key);
@@ -269,6 +334,8 @@ export default {
         address: broadcast ? this.form.address || "255.255.255.255" : "255.255.255.255",
         ips: broadcast ? [] : this.parsed.targets.map((t, id) => Object.assign({ id }, t)),
       };
+      saveDiscovery(this.form.name, this.form);
+      this.restored = false;
       this.now = Date.now();
       this.store.run(() => this.store.discover(network));
     },
@@ -318,6 +385,25 @@ export default {
 <style>
 .bxa-discover-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: 300px 1fr; gap: 10px; }
 .bxa-discover-grid > aside { min-height: 0; }
+.bxa-steps { display: flex; flex-direction: column; padding: 0; }
+.bxa-steps-body { flex: 1; padding: 10px 12px; }
+.bxa-steps-foot { flex: 0 0 auto; padding: 8px 12px 10px; border-top: 1px solid var(--bxa-line); }
+.bxa-steps-foot .bxa-row .md-button:first-child { margin-left: 0; }
+.bxa-steps-foot p { margin: 4px 0 0; }
+.bxa-card h4.bxa-step { display: flex; align-items: center; gap: 6px; margin: 0 0 4px; }
+.bxa-step > span { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 50%;
+  background: var(--bxa-accent); color: #fff; font-size: 11px; font-weight: 600; }
+.bxa-targets-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; margin: 4px 0 2px; }
+.bxa-targets-head .md-button { margin: 0; min-width: 0; }
+.bxa-discover textarea { width: 100%; box-sizing: border-box; }
+.bxa-discover details summary { cursor: pointer; font-size: 12px; }
+.bxa-show { display: inline-flex; flex-wrap: wrap; gap: 0; }
+.bxa-table th.bxa-sortable { cursor: pointer; user-select: none; }
+.bxa-table th.bxa-sortable:hover, .bxa-table th.sorted { color: inherit; }
+.bxa-sort-icon { font-size: 14px !important; width: 14px; min-width: 14px; height: 14px; margin: 0 0 0 2px; opacity: 0; vertical-align: -2px; }
+.bxa-table th.sorted .bxa-sort-icon { opacity: 1; }
+.bxa-table th.bxa-sortable:hover .bxa-sort-icon { opacity: 0.5; }
+.bxa-none { text-align: center; padding: 14px !important; }
 .bxa-devices { display: flex; flex-direction: column; gap: 8px; min-width: 0; min-height: 0; }
 .bxa-methods { display: grid; grid-template-columns: 1fr; gap: 6px; margin-bottom: 6px; }
 .bxa-methods label { display: flex; gap: 6px; align-items: flex-start; padding: 6px; border: 1px solid var(--bxa-line); border-radius: 6px; cursor: pointer; }
@@ -325,8 +411,6 @@ export default {
 .bxa-methods small { display: block; color: var(--bxa-muted); font-size: 11px; }
 .bxa-errors { margin: 4px 0; padding-left: 18px; color: var(--bxa-warn); font-size: 11px; }
 .bxa-info-text { color: var(--bxa-info); }
-.bxa-import { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; margin: 0 0 6px; }
-.bxa-import .md-button { margin: 0; }
 .bxa-discover textarea.bxa-drop { border-color: var(--bxa-accent); background: rgba(68, 138, 255, 0.08); }
 .bxa-status { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--bxa-line); border-radius: 6px; flex: 0 0 auto; }
 .bxa-status .md-button { margin: 0; }

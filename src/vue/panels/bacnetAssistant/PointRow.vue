@@ -1,9 +1,8 @@
 <template>
   <!-- une ligne de la table des points : composant à part pour qu'une valeur ou un réglage ne redessine que sa ligne -->
   <tr class="bxa-clickable bxa-prow-main" @click="$emit('open', point)">
-    <td class="bxa-nowrap"><b>{{ type.short }}{{ point.instance }}</b> <span class="bxa-tag info" v-if="type.cmd">cmd</span></td>
-    <td :title="point.description ? point.name + ' — ' + point.description : point.name">{{ point.name }} <small class="bxa-muted" v-if="point.description">{{ point.description }}</small></td>
-    <td class="bxa-muted" :title="point.group">{{ point.group }}</td>
+    <td class="bxa-nowrap"><b>{{ type.short }}{{ point.instance }}</b><i v-if="type.cmd" class="md-icon md-icon-font bxa-cmd" title="Commandable : valeur modifiable depuis la fiche du point">touch_app</i></td>
+    <td :title="[point.name, point.description, point.group].filter(Boolean).join(' — ')">{{ point.name }} <small class="bxa-muted" v-if="point.description">{{ point.description }}</small></td>
     <td class="num"><b :key="flash ? t : 0" :class="{ 'bxa-flash': flash }">{{ value }}</b></td>
     <td v-if="showSup" @click.stop>
       <select
@@ -11,13 +10,14 @@
         class="bxa-inline bxa-sup"
         :class="{ off: sup.interval === '0', cov: sup.interval === 'COV', pending }"
         :disabled="pending"
+        :title="supValue === 'family' ? 'Fréquence de la famille (profil automatique) : cliquer pour la changer' : 'Cliquer pour changer la fréquence'"
         @mouseenter="armed = true"
         @focus="armed = true"
         @mousedown="armed = true"
         @change="$emit('set', point, $event.target.value)"
       >
         <template v-if="armed">
-          <option v-for="o in allOptions" :key="o.value" :value="o.value" :selected="o.value === supValue">{{ o.value === "family" ? familyLabel : o.label }}</option>
+          <option v-for="o in allOptions" :key="o.value" :value="o.value" :selected="o.value === supValue">{{ o.value === "family" ? "Famille · " + familyLabel : o.label }}</option>
         </template>
         <option v-else :value="supValue" selected>{{ supLabel }}</option>
       </select>
