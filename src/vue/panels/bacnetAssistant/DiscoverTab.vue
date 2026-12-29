@@ -4,20 +4,16 @@
       <!-- paramètres, en trois étapes -->
       <aside class="bxa-card bxa-steps">
         <div class="bxa-steps-body bxa-scroll">
-          <!-- IP d'anciennes découvertes unicast restées muettes, resondées par l'organ -->
+          <!-- résumé des IP sans réponse d'anciennes découvertes (détail : onglet « IP surveillées ») -->
           <div class="bxa-followed" v-if="followed.answered.length || followed.silent.length">
             <div class="bxa-followed-head">
               <md-icon :class="followed.answered.length ? 'bxa-ok' : 'bxa-muted'">{{ followed.answered.length ? "notifications_active" : "hearing" }}</md-icon>
               <b v-if="followed.answered.length">{{ followed.answered.length }} IP répond(ent) maintenant</b>
-              <span v-else>{{ followed.silent.length }} IP sans réponse surveillée(s) par l'organ</span>
-            </div>
-            <div v-for="e in followed.answered" :key="e.address" class="bxa-small">
-              {{ e.address }} — <b>{{ e.answered.name || "(sans nom)" }}</b> #{{ e.answered.deviceId }} <span class="bxa-muted">· {{ e.network }} · {{ fmtDate(e.answered.at) }}</span>
+              <span v-else>{{ followed.silent.length }} IP sans réponse<span class="bxa-muted"> · {{ followed.watched.length }} surveillée(s)</span></span>
             </div>
             <div class="bxa-row bxa-small">
-              <button v-if="followed.answered.length" type="button" class="bxa-link" title="Mode unicast avec ces adresses : lancez ensuite « Découvrir » pour les créer" @click="prepareAnswered">Préparer leur découverte</button>
-              <span class="bxa-muted" v-if="followed.answered.length && followed.silent.length">· {{ followed.silent.length }} toujours muette(s)</span>
-              <span class="bxa-muted" v-else-if="!followed.answered.length">resondées toutes les 5 min · liste dans le rapport de commissioning</span>
+              <button v-if="followed.answered.length" type="button" class="bxa-link" title="Mode unicast avec ces adresses : lancez ensuite « Découvrir » pour les créer" @click="store.prepareDiscovery(followed.answered)">Préparer leur découverte</button>
+              <button type="button" class="bxa-link" @click="$emit('go', 'watch')">Voir les IP surveillées</button>
             </div>
           </div>
           <h4 class="bxa-step"><span>1</span>Réseau Spinal</h4>
@@ -214,7 +210,8 @@ export default {
     /** IP suivies par l'organ (hors celles déjà créées dans Spinal) */
     followed() {
       const list = this.store.unansweredList();
-      return { answered: list.filter((e) => e.status === "answered"), silent: list.filter((e) => e.status === "silent") };
+      const silent = list.filter((e) => e.status === "silent");
+      return { answered: list.filter((e) => e.status === "answered"), silent, watched: silent.filter((e) => e.watched) };
     },
     d() {
       return this.state.discovery;
@@ -304,6 +301,9 @@ export default {
         this.restoreSettings();
       }
     },
+    "state.discoveryPrefill"(p) {
+      if (p) this.applyPrefill(p.entries);
+    },
     // par défaut on ne sélectionne que les automates absents du graphe
     "d.devices"(list) {
       this.selected = list.filter((x) => !this.known(x)).map((x) => x._key);
@@ -334,23 +334,20 @@ export default {
       this.sort = { key, dir: this.sort.key === key ? -this.sort.dir : 1 };
     },
     /** reprend les derniers réglages utilisés pour ce réseau, s'il y en a */
-    fmtDate(t) {
-      return t ? new Date(t).toLocaleString("fr-FR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
-    },
     /** remplit le formulaire (unicast) avec les IP qui répondent maintenant : l'utilisateur lance « Découvrir » */
-    prepareAnswered() {
-      const list = this.followed.answered;
-      if (!list.length) return;
+    applyPrefill(list) {
+      if (!list || !list.length) return;
       const network = list[0].network;
       if (network && !this.state.scope) this.form.name = network;
       this.form.mode = "unicast";
-      this.form.targets = list.filter((e) => !network || e.network === network).map((e) => `${e.address} ${e.answered.deviceId}`).join("\n");
+      this.form.targets = list.filter((e) => !network || e.network === network).map((e) => `${e.address} ${e.answered ? e.answered.deviceId : e.deviceId || ""}`.trim()).join("\n");
       if (list[0].settings) {
         this.form.port = list[0].settings.port || this.form.port;
         this.form.apduTimeout = list[0].settings.apduTimeout || this.form.apduTimeout;
         if (list[0].settings.interface) this.form.interface = list[0].settings.interface;
       }
-      this.store.notify("Adresses reprises en mode unicast : lancez « Découvrir » pour créer les automates");
+      const others = list.length - list.filter((e) => !network || e.network === network).length;
+      this.store.notify(`Adresses reprises en mode unicast : lancez « Découvrir » pour créer les automates${others ? ` (${others} IP d'un autre réseau : à reprendre ensuite)` : ""}`);
     },
     restoreSettings() {
       const saved = savedDiscovery(this.form.name);

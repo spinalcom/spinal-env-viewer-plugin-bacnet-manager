@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fmtPoint, fmtValue, unitShort, healthOf, ago, sparkPath } from "../../src/vue/panels/bacnetAssistant/format";
+import { fmtPoint, fmtValue, unitShort, valueParts, healthOf, ago, sparkPath } from "../../src/vue/panels/bacnetAssistant/format";
 import { objectType, SENSOR_TYPES, OBJECT_TYPES } from "../../src/vue/panels/bacnetAssistant/bacnetTypes";
 
 test("types BACnet connus et inconnus", () => {
@@ -55,4 +55,19 @@ test("correspondance des codes de communication publiés par l'organ", async () 
 	assert.equal(commFieldOf(undefined, "Ping status"), "pingStatus");
 	assert.match(agoSince(new Date(Date.now() - 120e3).toISOString()), /il y a 2 min/);
 	assert.equal(agoSince(""), "");
+});
+
+test("unités BACnet : noms avec « _ », « - » ou espaces raccourcis", () => {
+	assert.equal(unitShort("liters_per_second"), "l/s");
+	assert.equal(unitShort("liters per_second"), "l/s");
+	assert.equal(unitShort("PARTS_PER_MILLION"), "ppm");
+	assert.equal(unitShort("no_units"), "");
+	assert.equal(unitShort("unité maison"), "unité maison");
+});
+
+test("valeur et unité séparées pour l'affichage", () => {
+	assert.deepEqual({ ...valueParts({ typeId: 0, unit: "liters_per_second", value: 1639.2 }), text: "" }, { text: "", unit: "l/s", kind: "num" });
+	assert.equal(valueParts({ typeId: 3, value: 1 }).kind, "on");
+	assert.equal(valueParts({ typeId: 3, value: 0 }).text, "Inactif");
+	assert.equal(valueParts({ typeId: 0, value: "" }).kind, "empty");
 });

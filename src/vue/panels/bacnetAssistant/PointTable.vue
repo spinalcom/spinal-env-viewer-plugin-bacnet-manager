@@ -6,7 +6,7 @@ Composant à part : le défilement ne redessine qu'elle, pas tout l'onglet (list
   <div class="bxa-table-wrap bxa-vtable" ref="scroller" @scroll="onScroll">
     <table class="bxa-table">
       <colgroup>
-        <col style="width: 92px" /><col /><col style="width: 130px" />
+        <col style="width: 92px" /><col /><col style="width: 150px" />
         <col v-if="sup.profile" style="width: 120px" /><col style="width: 34px" />
       </colgroup>
       <thead>

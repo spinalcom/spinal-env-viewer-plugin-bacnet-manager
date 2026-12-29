@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseUnanswered, describeUnanswered, newlyAnswered, withoutAddresses } from "../../src/vue/panels/bacnetAssistant/unanswered";
+import { parseUnanswered, describeUnanswered, newlyAnswered, withoutAddresses, withWatch } from "../../src/vue/panels/bacnetAssistant/unanswered";
 import { parseTargets } from "../../src/vue/panels/bacnetAssistant/targets";
 
 const silent = { address: "10.0.0.9", network: "GTB", attempts: 3, answered: null };
@@ -28,4 +28,14 @@ test("cibles : les adresses issues d'une plage sont marquées (non suivies par l
 	const { targets } = parseTargets("10.0.0.1\n10.0.1.10-11");
 	assert.equal(targets[0].range, undefined);
 	assert.ok(targets.slice(1).every((t) => t.range === true));
+});
+
+test("surveillance : activée à la demande, avec sonde immédiate ; arrêtée sans sonde", () => {
+	const on = withWatch([silent, answered], ["10.0.0.9"], true);
+	assert.equal(on[0].watched, true);
+	assert.equal(on[0].probeNow, true);
+	assert.equal(on[1].watched, undefined, "les autres IP ne changent pas");
+	const off = withWatch(on, ["10.0.0.9"], false);
+	assert.equal(off[0].watched, false);
+	assert.equal(off[0].probeNow, false);
 });

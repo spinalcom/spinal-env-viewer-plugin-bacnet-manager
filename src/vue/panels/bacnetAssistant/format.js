@@ -1,26 +1,84 @@
 /* Formatage des valeurs, indicateurs de santé et export CSV. */
 import { objectType } from "./bacnetTypes";
 
+// unités BACnet (noms de l'énumération, en minuscules, « _ » et « - » lus comme des espaces)
 const UNIT_SHORT = {
 	"degrees celsius": "°C",
-	"degrees-celsius": "°C",
+	"degrees fahrenheit": "°F",
+	"degrees kelvin": "K",
+	kelvin: "K",
+	"delta degrees kelvin": "ΔK",
+	"delta degrees fahrenheit": "Δ°F",
 	percent: "%",
+	"percent relative humidity": "%HR",
+	"percent per second": "%/s",
 	pascals: "Pa",
 	kilopascals: "kPa",
+	hectopascals: "hPa",
+	bars: "bar",
+	millibars: "mbar",
 	"cubic meters per hour": "m³/h",
-	kilowatts: "kW",
-	"kilowatt hours": "kWh",
-	volts: "V",
-	amperes: "A",
-	watts: "W",
-	"parts per million": "ppm",
-	hertz: "Hz",
+	"cubic meters per second": "m³/s",
+	"cubic meters per minute": "m³/min",
+	"cubic meters": "m³",
+	"cubic feet per minute": "cfm",
 	"liters per second": "l/s",
-	"percent relative humidity": "%HR",
+	"liters per minute": "l/min",
+	"liters per hour": "l/h",
+	liters: "l",
+	"meters per second": "m/s",
+	"kilograms per hour": "kg/h",
+	"kilograms per second": "kg/s",
+	kilowatts: "kW",
+	megawatts: "MW",
+	watts: "W",
+	"watt hours": "Wh",
+	"kilowatt hours": "kWh",
+	"megawatt hours": "MWh",
+	"watts per square meter": "W/m²",
+	"kilovolt amperes": "kVA",
+	"kilovolt amperes reactive": "kvar",
+	volts: "V",
+	millivolts: "mV",
+	kilovolts: "kV",
+	amperes: "A",
+	milliamperes: "mA",
+	ohms: "Ω",
+	kilohms: "kΩ",
+	"parts per million": "ppm",
+	"parts per billion": "ppb",
+	hertz: "Hz",
+	"revolutions per minute": "tr/min",
+	luxes: "lx",
+	lux: "lx",
+	seconds: "s",
+	minutes: "min",
+	hours: "h",
+	days: "j",
+	milliseconds: "ms",
+	meters: "m",
+	millimeters: "mm",
+	centimeters: "cm",
+	kilograms: "kg",
 	"no units": "",
-	"no-units": "",
 };
-export const unitShort = (u) => (u in UNIT_SHORT ? UNIT_SHORT[u] : u || "");
+const unitKey = (u) => String(u || "").trim().toLowerCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ");
+export const unitShort = (u) => {
+	const key = unitKey(u);
+	return key in UNIT_SHORT ? UNIT_SHORT[key] : key;
+};
+
+/** valeur et unité séparées (affichage : unité en plus petit) ; `kind` : "num", "on", "off", "text", "empty" */
+export function valueParts(p, value = p.value) {
+	if (value === undefined || value === null || value === "") return { text: "—", unit: "", kind: "empty" };
+	if (objectType(p.typeId).kind === "binary" || typeof value === "boolean") {
+		const on = value === true || Number(value) === 1 || String(value).toLowerCase() === "active";
+		return { text: on ? "Actif" : "Inactif", unit: "", kind: on ? "on" : "off" };
+	}
+	const n = typeof value === "number" ? value : Number(value);
+	if (Number.isFinite(n) && String(value).trim() !== "") return { text: (Math.round(n * 100) / 100).toLocaleString("fr-FR"), unit: unitShort(p.unit), kind: "num" };
+	return { text: String(value), unit: "", kind: "text" };
+}
 
 export function fmtValue(v, unit) {
 	if (v === undefined || v === null || v === "") return "—";

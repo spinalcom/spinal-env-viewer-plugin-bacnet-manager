@@ -8,14 +8,15 @@ import { buildProfilePlan, intervalKey, PROFILE_OBJECT_TYPES } from "./profilePl
 import Vue from "vue";
 import * as hub from "./hub";
 import { networksInScope, scopeOf } from "./networkScope";
-import { describeUnanswered, newlyAnswered, withoutAddresses } from "./unanswered";
+import { describeUnanswered, newlyAnswered, withoutAddresses, withWatch } from "./unanswered";
+import { LIVE_DEFAULTS, LIVE_FEATURE, WRITE_CHECK_FEATURE, pickLiveSample, pickCommandSample, summarizeLive, summarizePilot } from "./liveTests";
 import { savedCollapsed, saveCollapsed } from "./prefs";
 import { objectType, SENSOR_TYPES } from "./bacnetTypes";
 
 // modules extraits, réexportés pour les composants qui importent depuis ./store
 export { OBJECT_TYPES, objectType, SENSOR_TYPES } from "./bacnetTypes";
 export { parseTargets, excelToTargetLines } from "./targets";
-export { unitShort, fmtValue, fmtPoint, ago, sparkPath, healthOf, commStatus, commHealth, agoSince, COMM_STATUS, downloadCsv } from "./format";
+export { unitShort, valueParts, fmtValue, fmtPoint, ago, sparkPath, healthOf, commStatus, commHealth, agoSince, COMM_STATUS, downloadCsv } from "./format";
 
 /* valeurs mises à jour qui clignotent : au plus FLASH_MAX par fenêtre de FLASH_WINDOW ms */
 const FLASH_WINDOW = 1000; // ms
@@ -26,7 +27,20 @@ const DISCOVER = hub.DISCOVER_STATES;
 /** modes de « tout lire » (organs récents) */
 /** état initial de l'analyse de commissioning (onglet Commissioning) */
 function newReport() {
-	return { scope: "", title: "Rapport de commissioning BACnet", author: "", loading: false, progress: 0, progressLabel: "", analysed: false, data: null };
+	return {
+		scope: "",
+		title: "Rapport de commissioning BACnet",
+		author: "",
+		loading: false,
+		progress: 0,
+		progressLabel: "",
+		analysed: false,
+		data: null,
+		// analyse complète : lecture en direct et test d'écriture non intrusif (coché à la demande)
+		options: { live: true, pilot: false, livePerDevice: LIVE_DEFAULTS.livePerDevice, pilotPerDevice: LIVE_DEFAULTS.pilotPerDevice },
+		saved: null, // { at, author } : rapport rechargé depuis l'organ
+		tests: {}, // résultats des tests sur les automates (analyse complète)
+	};
 }
 
 export const READ_MODES = hub.READ_MODES || { changed: "Nouveaux et modifiés", missing: "Sans points uniquement", force: "Tous (forcer)" };
@@ -58,6 +72,7 @@ export function createStore() {
 		discovery: { state: DISCOVER.initial, devices: [], message: "", startedAt: 0, network: "" },
 		report: newReport(), // analyse de commissioning : gardée dans le store pour survivre aux changements d'onglet
 		unanswered: [], // IP de découverte sans réponse suivies par l'organ (voir unanswered.js)
+		discoveryPrefill: null, // { entries, at } : adresses à reprendre par l'onglet Découverte
 		writes: [], // journal des écritures de la session
 		drawer: null, // point id
 		profileFor: "", // automate dont l'éditeur de profil est ouvert
@@ -142,6 +157,7 @@ export function createStore() {
 				pointsLoaded: {},
 				report: newReport(),
 				unanswered: [],
+				discoveryPrefill: null,
 				pointCounts: {},
 				pointsLoading: {},
 				live: {},
@@ -164,6 +180,7 @@ export function createStore() {
 				await store.loadInventory();
 				store.resumeReads(); // lectures déposées avant l'ouverture (ou depuis un autre poste)
 				await store.run(() => store.watchUnanswered());
+				await store.loadSavedReport();
 				// ouvert depuis un sous-réseau : ses automates sont visibles, même s'il avait été replié
 				if (state.scope) state.networks.forEach((n) => Vue.delete(state.collapsed, n.id));
 			} catch (e) {
@@ -300,6 +317,79 @@ export function createStore() {
 		},
 
 		/** lecture des objets par l'organ ; les demandes sont traitées une à une */
+		/* ------------------------------------------ analyse complète de commissioning */
+		supportsLiveRead() {
+			return (state.organ.features || []).includes(LIVE_FEATURE);
+		},
+		supportsWriteCheck() {
+			return (state.organ.features || []).includes(WRITE_CHECK_FEATURE);
+		},
+
+		/**
+		 * Tests sur les automates, un automate à la fois (la file de pilotage de l'organ est partagée avec les
+		 * commandes des utilisateurs) : lecture en direct d'un échantillon, puis test d'écriture non intrusif.
+		 * Renvoie { [id du nœud automate]: { live, pilot } }.
+		 */
+		async runDeviceTests(devices, options, onProgress = () => {}) {
+			const current = session;
+			const tests = {};
+			const live = options.live && store.supportsLiveRead();
+			const pilot = options.pilot && store.supportsWriteCheck();
+			const steps = devices.length * ((live ? 1 : 0) + (pilot ? 1 : 0)) || 1;
+			let done = 0;
+			for (const d of devices) {
+				if (current !== session) break;
+				const points = state.points[d.id] || [];
+				const entry = {};
+				if (live) {
+					onProgress(done / steps, `Lecture en direct · ${d.name || d.deviceId}`);
+					const sample = pickLiveSample(points, options.livePerDevice);
+					if (sample.length && d.address) {
+						try {
+							entry.live = summarizeLive(sample, await hub.liveRead(ctx.organ, d, sample));
+						} catch (e) {
+							entry.live = summarizeLive(sample, sample.map(() => ({ error: e.message || String(e) })));
+						}
+					}
+					done++;
+				}
+				if (pilot) {
+					onProgress(done / steps, `Test d'écriture · ${d.name || d.deviceId}`);
+					const sample = pickCommandSample(points, options.pilotPerDevice);
+					// automate muet en lecture : inutile d'attendre les délais du test d'écriture
+					const dead = entry.live && entry.live.total && !entry.live.ok;
+					if (sample.length && d.address && !dead) {
+						try {
+							entry.pilot = summarizePilot(sample, await hub.writeCheck(ctx.organ, d, sample));
+						} catch (e) {
+							entry.pilot = summarizePilot(sample, sample.map(() => ({ status: "failed", reason: e.message || String(e), released: true })));
+						}
+					}
+					done++;
+				}
+				tests[d.id] = entry;
+			}
+			onProgress(1, "");
+			return tests;
+		},
+
+		/** garde le rapport dans l'organ (Hub) : il est relu à la prochaine ouverture, depuis n'importe quel poste */
+		async saveReport(data) {
+			const r = state.report;
+			const saved = { version: 1, at: data.at, title: r.title, author: r.author, scope: r.scope, scopeKey: state.scope ? state.scope.id : "", tests: r.tests, data };
+			await hub.saveCommissioningReport(ctx.organ, saved);
+			r.saved = { at: data.at, author: r.author };
+		},
+
+		async loadSavedReport() {
+			const saved = await hub.loadCommissioningReport(ctx.organ);
+			if (!saved || !saved.data || state.report.data) return;
+			// assistant ouvert depuis un sous-réseau : seulement un rapport fait sur ce sous-réseau
+			if (state.scope && saved.scopeKey !== state.scope.id) return;
+			if (!state.scope && saved.scopeKey) return;
+			Object.assign(state.report, { title: saved.title || state.report.title, author: saved.author || "", scope: saved.scope || "", data: saved.data, tests: saved.tests || {}, analysed: true, saved: { at: saved.at, author: saved.author || "" } });
+		},
+
 		/** l'organ traite-t-il les lectures en lot (parallèle, modes, battement de cœur) ? */
 		supportsBatchRead() {
 			return (state.organ.features || []).includes("objectReadQueue");
@@ -328,7 +418,7 @@ export function createStore() {
 					Vue.set(state.reads, id, { running: true, queued: false, progress: -1, label: "demande envoyée à l'organ", ok: null, skipped: false, at: 0 });
 					let result;
 					try {
-						result = await hub.readDeviceObjects(ctx, device, sensorTypes, (progress, label) => Object.assign(state.reads[id], { progress, label }));
+						result = await hub.readDeviceObjects(ctx, device, sensorTypes, (progress, label) => Object.assign(state.reads[id], { progress, label }), "force", (late) => store._readDone(id, late, current));
 					} catch (e) {
 						console.error(e);
 						result = { ok: false, reason: e.message || String(e) };
@@ -361,15 +451,38 @@ export function createStore() {
 				});
 			}
 			await Promise.all(tracks);
+			store._notifyBatchFailures(ids, current);
+		},
+
+		/** fin d'un lot : les échecs sont annoncés (le détail reste dans l'infobulle « échec » de chaque automate) */
+		_notifyBatchFailures(ids, current) {
+			if (current !== session || ids.length <= 1) return;
+			const failed = ids.filter((id) => state.reads[id] && state.reads[id].ok === false);
+			if (!failed.length) return;
+			const names = failed.slice(0, 3).map((id) => {
+				const d = store.device(id) || {};
+				return `« ${d.name || "(sans nom)"} » : ${state.reads[id].label}`;
+			});
+			store.notify(`${failed.length} lecture(s) sur ${ids.length} en échec — ${names.join(" ; ")}${failed.length > 3 ? " ; …" : ""}`, true);
 		},
 
 		_track(id, model, current) {
 			if (current === session) Vue.set(state.reads, id, { running: false, queued: true, progress: -1, label: "demande envoyée à l'organ", ok: null, skipped: false, at: 0 });
+			const onLate = (result) => {
+				if (current !== session) return;
+				const device = store.device(id);
+				if (result.ok && device) store.notify(`« ${device.name || "(sans nom)"} » (#${device.deviceId}) : l'organ a finalement terminé la lecture`);
+				store._readDone(id, result, current);
+			};
 			return hub
-				.trackObjectRead(model, (progress, label, waiting) => {
-					if (current !== session || !state.reads[id]) return;
-					Object.assign(state.reads[id], { progress, label, running: !waiting, queued: !!waiting });
-				})
+				.trackObjectRead(
+					model,
+					(progress, label, waiting) => {
+						if (current !== session || !state.reads[id]) return;
+						Object.assign(state.reads[id], { progress, label, running: !waiting, queued: !!waiting });
+					},
+					onLate,
+				)
 				.then((result) => store._readDone(id, result, current));
 		},
 
@@ -782,7 +895,7 @@ export function createStore() {
 				state.unanswered = scoped;
 				const toCreate = describeUnanswered(scoped, state.knownDevices.length ? state.knownDevices : state.devices).filter((e) => e.status === "answered");
 				if (fresh.length) store.notify(`${fresh.map((e) => `${e.address}${e.answered.name ? ` (« ${e.answered.name} »)` : ""}`).join(", ")} répond maintenant : à créer par une découverte`);
-				else if (first && toCreate.length) store.notify(`${toCreate.length} IP de découverte répondent maintenant : voir l'onglet Découverte`);
+				else if (first && toCreate.length) store.notify(`${toCreate.length} IP de découverte répondent maintenant : voir l'onglet « IP surveillées »`);
 				first = false;
 			});
 		},
@@ -790,6 +903,17 @@ export function createStore() {
 		/** IP suivies, avec statut : muette / a répondu / déjà dans Spinal */
 		unansweredList() {
 			return describeUnanswered(state.unanswered, state.knownDevices.length ? state.knownDevices : state.devices);
+		},
+
+		/** l'onglet Découverte reprend ces IP (qui répondent maintenant) en mode unicast */
+		prepareDiscovery(entries) {
+			state.discoveryPrefill = { entries: entries.map((e) => ({ ...e })), at: Date.now() };
+		},
+
+		/** surveiller (ou non) des IP sans réponse : l'organ ne resonde que celles-là */
+		async setUnansweredWatch(addresses, on) {
+			await hub.saveUnanswered(ctx.organ, withWatch(allUnanswered, addresses, on));
+			if (on) store.notify(`${addresses.length} IP surveillée(s) : l'organ les sonde maintenant, puis toutes les 5 min`);
 		},
 
 		async forgetUnanswered(addresses) {

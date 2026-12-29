@@ -32,6 +32,15 @@ export function newlyAnswered(previous, next) {
 	return next.filter((e) => e.answered && !(before.get(e.address) && before.get(e.address).answered));
 }
 
+/**
+ * Surveillance choisie par l'intégrateur : seules les IP `watched` sont resondées par l'organ ;
+ * `probeNow` lui demande une sonde immédiate.
+ */
+export function withWatch(list, addresses, on) {
+	const set = new Set(addresses);
+	return list.map((e) => (set.has(e.address) ? { ...e, watched: !!on, probeNow: !!on && !e.answered } : e));
+}
+
 /** liste sans les adresses données (« oublier ») */
 export function withoutAddresses(list, addresses) {
 	const drop = new Set(addresses);

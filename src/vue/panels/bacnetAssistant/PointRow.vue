@@ -3,7 +3,9 @@
   <tr class="bxa-clickable bxa-prow-main" @click="$emit('open', point)">
     <td class="bxa-nowrap"><b>{{ type.short }}{{ point.instance }}</b><i v-if="type.cmd" class="md-icon md-icon-font bxa-cmd" title="Commandable : valeur modifiable depuis la fiche du point">touch_app</i></td>
     <td :title="[point.name, point.description, point.group].filter(Boolean).join(' — ')">{{ point.name }} <small class="bxa-muted" v-if="point.description">{{ point.description }}</small></td>
-    <td class="num"><b :key="flash ? t : 0" :class="{ 'bxa-flash': flash }">{{ value }}</b></td>
+    <td class="num bxa-val" :title="value.text + (value.unit ? ' ' + value.unit : '')">
+      <span :key="flash ? t : 0" class="bxa-val-in" :class="['k-' + value.kind, { 'bxa-flash': flash }]">{{ value.text }}<small v-if="value.unit">{{ value.unit }}</small></span>
+    </td>
     <td v-if="showSup" @click.stop>
       <select
         v-if="sup"
@@ -31,7 +33,7 @@
 </template>
 
 <script>
-import { fmtPoint, objectType } from "./store";
+import { valueParts, objectType } from "./store";
 import { intervalKey, intervalLabel } from "./profilePlan";
 
 export default {
@@ -70,7 +72,7 @@ export default {
       return !!(this.live && this.live.flash);
     },
     value() {
-      return fmtPoint(this.point);
+      return valueParts(this.point);
     },
     supValue() {
       const s = this.sup;
@@ -81,3 +83,15 @@ export default {
   },
 };
 </script>
+
+<style>
+/* valeurs : chiffres clairs, couleur distincte, unité courte en retrait */
+.bxa-table td.bxa-val { overflow: hidden; text-overflow: ellipsis; }
+.bxa-val-in { font-weight: 600; font-size: 13px; padding: 1px 4px; border-radius: 3px; }
+.bxa-val-in.k-num { color: #8fd3ff; }
+.bxa-val-in.k-text { color: #e6e6e6; }
+.bxa-val-in.k-empty { color: var(--bxa-muted); font-weight: 400; }
+.bxa-val-in.k-on { color: #a5e8a8; }
+.bxa-val-in.k-off { color: #bdbdbd; font-weight: 500; }
+.bxa-val-in small { margin-left: 3px; font-size: 11.5px; font-weight: 400; color: rgba(255, 255, 255, 0.72) !important; }
+</style>

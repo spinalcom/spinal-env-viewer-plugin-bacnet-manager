@@ -13,12 +13,21 @@
 
     <table class="bxa-table bxa-rules-table" v-if="rules.length">
       <thead>
-        <tr><th class="num">#</th><th>Le nom contient (séparés par des virgules)</th><th>Types</th><th>Fréquence</th><th></th></tr>
+        <tr><th class="num">#</th><th>Nom du point</th><th>Types</th><th>Fréquence</th><th></th></tr>
       </thead>
       <tbody>
         <tr v-for="(r, i) in rules" :key="r.uid">
           <td class="num bxa-muted">{{ i + 1 }}</td>
-          <td><input class="bxa-input" v-model="r.namesText" placeholder="tous les noms" :disabled="saving" /></td>
+          <td>
+            <div class="bxa-rule-name">
+              <select class="bxa-inline" v-model="r.regex" :disabled="saving" title="Textes contenus dans le nom, ou expression régulière (casse et accents ignorés dans les deux cas)">
+                <option :value="false">contient</option>
+                <option :value="true">regex</option>
+              </select>
+              <input class="bxa-input" :class="{ 'bxa-mono': r.regex, 'bxa-invalid': rowError(r) }" v-model="r.namesText" :placeholder="r.regex ? 'ex. ^(SA|EA)_.*Press$ — vide : tous les noms' : 'textes séparés par des virgules — vide : tous les noms'" :disabled="saving" />
+            </div>
+            <div class="bxa-small bxa-error" v-if="rowError(r)">Expression régulière invalide : {{ rowError(r) }}</div>
+          </td>
           <td>
             <select class="bxa-inline" v-model="r.category" :disabled="saving">
               <option value="">Tous les types</option>
@@ -49,7 +58,7 @@
       <span class="bxa-spacer"></span>
       <span class="bxa-small bxa-muted" v-if="!dirty && !loading">Enregistré.</span>
       <md-button class="md-dense" v-if="dirty" :disabled="saving" @click="load">Annuler</md-button>
-      <md-button class="md-raised md-primary md-dense" :disabled="saving || loading || !dirty" @click="save">{{ saving ? "Enregistrement…" : "Enregistrer les règles" }}</md-button>
+      <md-button class="md-raised md-primary md-dense" :disabled="saving || loading || !dirty || invalid" @click="save">{{ saving ? "Enregistrement…" : "Enregistrer les règles" }}</md-button>
     </div>
     <div class="bxa-small bxa-error" v-if="error">{{ error }}</div>
   </div>
@@ -57,16 +66,17 @@
 
 <script>
 import { PROFILE_CATEGORIES, intervalOptions } from "./profilePlan";
-import { SUGGESTED_RULES, cleanRule, serializeRules, splitNames } from "./supervisionRules";
+import { SUGGESTED_RULES, cleanRule, serializeRules, splitNames, regexError } from "./supervisionRules";
 
 let uid = 0;
 /** règle de l'éditeur : textes en une ligne, une seule famille (ou toutes) */
 function toRow(rule) {
   const r = cleanRule(rule);
-  return { uid: ++uid, namesText: r.names.join(", "), category: r.categories[0] || "", interval: r.interval };
+  return { uid: ++uid, regex: !!r.regex, namesText: r.names.join(r.regex ? "|" : ", "), category: r.categories[0] || "", interval: r.interval };
 }
 function fromRow(row) {
-  return { names: splitNames(row.namesText), categories: row.category ? [row.category] : [], interval: row.interval };
+  // une expression régulière n'est pas découpée : elle peut contenir des virgules
+  return { names: row.regex ? [row.namesText] : splitNames(row.namesText), regex: row.regex, categories: row.category ? [row.category] : [], interval: row.interval };
 }
 
 export default {
@@ -77,6 +87,9 @@ export default {
     return { rules: [], saved: "", loading: true, saving: false, error: "" };
   },
   computed: {
+    invalid() {
+      return this.rules.some((r) => !!this.rowError(r));
+    },
     dirty() {
       return serializeRules(this.rules.map(fromRow)) !== this.saved;
     },
@@ -86,6 +99,9 @@ export default {
   },
   methods: {
     intervalOptions,
+    rowError(r) {
+      return r.regex ? regexError(r.namesText) : "";
+    },
     async load() {
       this.loading = true;
       this.error = "";
@@ -133,6 +149,9 @@ export default {
 .bxa-rules h4 { margin: 0; }
 .bxa-rules-table td { vertical-align: middle; }
 .bxa-rules-table .bxa-input { width: 100%; }
+.bxa-rule-name { display: flex; align-items: center; gap: 6px; }
+.bxa-rule-name .bxa-inline { flex: 0 0 auto; }
+.bxa-rules-table .bxa-input.bxa-invalid { border-color: var(--bxa-crit); }
 .bxa-rule-actions { white-space: nowrap; text-align: right; }
 .bxa-rule-actions .bxa-icon { background: none; border: 0; color: inherit; cursor: pointer; padding: 2px; opacity: 0.75; }
 .bxa-rule-actions .bxa-icon:hover:not(:disabled) { opacity: 1; }

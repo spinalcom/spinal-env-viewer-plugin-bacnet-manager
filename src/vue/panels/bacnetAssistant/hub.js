@@ -22,6 +22,7 @@ import { findProfileContext, getProfileContext, setInfo } from "./profileWriter"
 import { parseRules, serializeRules, RULES_INFO_KEY } from "./supervisionRules";
 import { commFieldOf } from "./format";
 import { UNANSWERED_ATTR, parseUnanswered } from "./unanswered";
+import { createReadWatch, READ_WATCH, STALL_REASONS } from "./readWatch";
 import { isListenerMonitored } from "../../../js/monitoringActionState";
 import { getTimeSeriesMode, setListenerTimeSeries } from "../../../js/timeSeriesModes";
 import { SpinalServiceTimeseries } from "spinal-model-timeseries";
@@ -81,7 +82,7 @@ export async function readOrgan(organ) {
 			info.features = organFeatures(model);
 			for (const key of model._attribute_names || []) {
 				const v = val(model[key]);
-				if (key === UNANSWERED_ATTR) continue; // liste JSON, affichée par le rapport de commissioning
+				if (key === UNANSWERED_ATTR || key === REPORT_ATTR) continue; // JSON affichés par l'assistant
 				if (v === null || ["string", "number", "boolean"].includes(typeof v)) info.attributes.push({ key, value: v });
 			}
 		}
@@ -329,12 +330,6 @@ const SKIP_LABELS = {
 	unchanged: "inchangé depuis la dernière lecture",
 	noRevision: "ignoré : points existants (révision non disponible)",
 };
-/** organ sans battement de cœur (ancienne version) : délais sans changement de la demande */
-const READ_STALL_WAIT_MS = 3 * 60 * 1000; // demande jamais prise en charge (organ arrêté ?)
-const READ_STALL_RUNNING_MS = 5 * 60 * 1000; // lecture commencée puis plus aucun signe de vie
-const READ_MAX_MS = 45 * 60 * 1000;
-/** organ récent : battement de cœur toutes les 30 s sur les demandes en file ou en cours */
-const READ_STALL_HEARTBEAT_MS = 150 * 1000;
 
 /** modes de lecture compris par les organs récents (attribut `mode` de la demande) */
 export const READ_MODES = {
@@ -366,39 +361,49 @@ export async function submitObjectRead({ graph, context, organ }, device, sensor
 
 /**
  * Suit une demande jusqu'à sa fin. Résout { ok, skipped, reason } — jamais d'attente infinie :
- *  - organ récent : abandon si plus aucun battement de cœur pendant READ_STALL_HEARTBEAT_MS
+ *  - organ récent : sans nouvelles si plus aucun battement de cœur pendant 150 s
  *    (une longue file d'attente n'est donc pas prise pour une panne) ;
- *  - ancien organ : abandon si la demande n'évolue plus (3 min en attente, 5 min en cours, 45 min au total).
- * La demande est retirée du graphe à la fin (l'organ le fait aussi, en filet de sécurité).
+ *  - ancien organ : sans nouvelles si la demande n'évolue plus (3 min en attente, 5 min en cours) ;
+ *  - onglet ralenti par le navigateur : le délai repart de zéro (voir readWatch.js).
+ * « Sans nouvelles » résout un échec (`stalled: true`) mais la demande reste dans le graphe et reste suivie :
+ * si l'organ la termine ensuite, `onLate(result)` est appelé. Au-delà de 45 min, le suivi s'arrête.
+ * La demande est retirée du graphe à sa fin (l'organ le fait aussi, en filet de sécurité).
  */
-export function trackObjectRead(model, onProgress) {
+export function trackObjectRead(model, onProgress, onLate) {
 	return new Promise((resolve) => {
-		let lastSignature = "";
-		let lastChangeAt = Date.now();
-		const startedAt = Date.now();
-		let finished = false;
+		const watch = createReadWatch();
+		let resolved = false;
+		let closed = false;
 		let binding = null;
 		let watchdog = null;
 
-		const finish = (result) => {
-			if (finished) return;
-			finished = true;
+		const close = (removeRequest) => {
+			if (closed) return;
+			closed = true;
 			clearInterval(watchdog);
 			if (binding) model.unbind(binding);
-			model.removeFromGraph().catch(() => undefined);
-			resolve(Object.assign({ ok: false, skipped: false, reason: "" }, result));
+			if (removeRequest) model.removeFromGraph().catch(() => undefined);
+		};
+		const report = (result) => {
+			const full = Object.assign({ ok: false, skipped: false, reason: "" }, result);
+			if (!resolved) {
+				resolved = true;
+				resolve(full);
+			} else if (onLate) onLate(full);
+		};
+		const finish = (result) => {
+			if (closed) return;
+			close(true);
+			report(result);
 		};
 
 		const onChange = () => {
+			if (closed) return;
 			const state = model.state.get();
 			const stage = model.stage ? model.stage.get() : "";
 			const progress = model.progress ? model.progress.get() : -1;
 			const heartbeat = model.heartbeat ? model.heartbeat.get() : 0;
-			const signature = `${state}|${stage}|${progress}|${heartbeat}`;
-			if (signature !== lastSignature) {
-				lastSignature = signature;
-				lastChangeAt = Date.now();
-			}
+			watch.changed(`${state}|${stage}|${progress}|${heartbeat}`);
 
 			if (state === BACNET_VALUES_STATE.success) {
 				if (stage === "skipped") {
@@ -408,6 +413,7 @@ export function trackObjectRead(model, onProgress) {
 				return finish({ ok: true });
 			}
 			if (state === BACNET_VALUES_STATE.error) return finish({ reason: "l'organ n'a pas pu lire les objets de l'automate (voir ses journaux)" });
+			if (resolved) return; // sans nouvelles : la ligne garde son motif jusqu'à la fin réelle
 			if (state === BACNET_VALUES_STATE.wait && !stage) return onProgress(-1, "n'a pas encore pris en charge la demande");
 
 			const label = READ_STAGE_LABELS[stage] || (state === BACNET_VALUES_STATE.progress ? READ_STAGE_LABELS.graph : READ_STAGE_LABELS.objectList);
@@ -416,16 +422,13 @@ export function trackObjectRead(model, onProgress) {
 		};
 
 		watchdog = setInterval(() => {
-			const idle = Date.now() - lastChangeAt;
-			if (model.heartbeat) {
-				if (idle > READ_STALL_HEARTBEAT_MS) finish({ reason: "l'organ ne donne plus de nouvelles : vérifiez qu'il est démarré" });
-				return;
-			}
-			const waiting = model.state.get() === BACNET_VALUES_STATE.wait;
-			if (waiting && idle > READ_STALL_WAIT_MS) finish({ reason: "l'organ n'a pas pris en charge la demande : est-il démarré ?" });
-			else if (!waiting && idle > READ_STALL_RUNNING_MS) finish({ reason: "l'organ ne donne plus de nouvelles de la lecture : vérifiez l'organ et le service BACnet" });
-			else if (Date.now() - startedAt > READ_MAX_MS) finish({ reason: "lecture trop longue, abandonnée" });
-		}, 5000);
+			const why = watch.tick({ hasHeartbeat: !!model.heartbeat, waiting: model.state.get() === BACNET_VALUES_STATE.wait });
+			if (!why) return;
+			if (why === "max") return finish({ reason: STALL_REASONS.max });
+			if (resolved) return;
+			// sans nouvelles : échec affiché, mais la demande reste suivie (l'organ peut encore la terminer)
+			report({ reason: `${STALL_REASONS[why]} (suivi maintenu : mis à jour si l'organ termine la lecture)`, stalled: true });
+		}, READ_WATCH.tickMs);
 
 		// bind sur le modèle entier : capte aussi `stage`, `heartbeat`, `skipReason`, ajoutés par l'organ
 		binding = model.bind(onChange, false);
@@ -434,9 +437,9 @@ export function trackObjectRead(model, onProgress) {
 }
 
 /** Dépose puis suit une demande (un automate). */
-export async function readDeviceObjects(ctx, device, sensorTypes, onProgress, mode = "force") {
+export async function readDeviceObjects(ctx, device, sensorTypes, onProgress, mode = "force", onLate) {
 	const model = await submitObjectRead(ctx, device, sensorTypes, mode);
-	return trackObjectRead(model, onProgress);
+	return trackObjectRead(model, onProgress, onLate);
 }
 
 /**
@@ -522,9 +525,45 @@ export async function releasePriority(organ, device, point, priority) {
 	return submitPilotWithResult(organ, request, getNode(point.id));
 }
 
-/** dépose une demande (lecture / relâchement) et attend le résultat JSON renvoyé par l'organ dans `result` */
-async function submitPilotWithResult(organ, request, endpointNode) {
-	const pilot = new SpinalPilotModel(organ, [request]);
+/* ------------------------------------------- analyse complète de commissioning */
+
+const objectRef = (device, point) => ({ address: device.address, SADR: device.sadr || undefined, deviceId: device.deviceId, objectId: { type: point.typeId, instance: point.instance } });
+
+/** lecture en direct de Present_Value (aucune écriture) : un résultat { value, ms, error, skipped } par point */
+export function liveRead(organ, device, points) {
+	const requests = points.map((p) => ({ read: Object.assign({ kind: "presentValue" }, objectRef(device, p)) }));
+	return submitPilotWithResult(organ, requests, null, { all: true, timeoutMs: 30000 + requests.length * 4000 });
+}
+
+/** test d'écriture non intrusif (valeur actuelle réécrite en P16, relue, relâchée) : { status, reason, … } par point */
+export function writeCheck(organ, device, points) {
+	const requests = points.map((p) => ({ test: Object.assign({ kind: "writeCheck" }, objectRef(device, p)) }));
+	return submitPilotWithResult(organ, requests, null, { all: true, timeoutMs: 30000 + requests.length * 15000 });
+}
+
+/** dernier rapport de commissioning, gardé dans le modèle de l'organ (JSON) */
+export const REPORT_ATTR = "commissioningReport";
+export async function saveCommissioningReport(organ, report) {
+	const model = await organ.getElement(true);
+	const json = JSON.stringify(report);
+	if (model[REPORT_ATTR]) model[REPORT_ATTR].set(json);
+	else model.add_attr({ [REPORT_ATTR]: json });
+}
+export async function loadCommissioningReport(organ) {
+	try {
+		const model = await organ.getElement(true);
+		return model && model[REPORT_ATTR] ? JSON.parse(model[REPORT_ATTR].get()) : null;
+	} catch (e) {
+		return null;
+	}
+}
+
+/**
+ * Dépose une demande (lecture / relâchement / test) et attend le résultat JSON renvoyé par l'organ dans `result`.
+ * `all` : renvoie le tableau de tous les résultats (une demande à plusieurs requêtes), sinon le premier.
+ */
+async function submitPilotWithResult(organ, request, endpointNode, { all = false, timeoutMs = PILOT_TIMEOUT_MS } = {}) {
+	const pilot = new SpinalPilotModel(organ, Array.isArray(request) ? request : [request]);
 	await pilot.addToGraph();
 	if (endpointNode) {
 		try {
@@ -540,7 +579,7 @@ async function submitPilotWithResult(organ, request, endpointNode) {
 			if (process !== null) pilot.state.unbind(process);
 			fn(arg);
 		};
-		const timer = setTimeout(() => done(reject, new Error("Pas de réponse de l'organ (vérifiez qu'il est démarré)")), PILOT_TIMEOUT_MS);
+		const timer = setTimeout(() => done(reject, new Error("Pas de réponse de l'organ (vérifiez qu'il est démarré)")), timeoutMs);
 		process = pilot.state.bind(() => {
 			const state = pilot.state.get();
 			if (state !== "success" && state !== "error") return;
@@ -550,6 +589,7 @@ async function submitPilotWithResult(organ, request, endpointNode) {
 			} catch (e) {
 				result = null;
 			}
+			if (state === "success" && Array.isArray(result) && all) return done(resolve, result);
 			if (state === "success" && Array.isArray(result) && result[0]) return done(resolve, result[0]);
 			if (state === "success") return done(reject, new Error("réponse vide de l'organ"));
 			const why = result && result.error ? result.error : "organ trop ancien (sans gestion des priorités) ou automate injoignable";

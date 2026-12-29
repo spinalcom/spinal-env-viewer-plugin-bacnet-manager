@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseRules, serializeRules, ruleIntervalFor, splitNames, SUGGESTED_RULES } from "../../src/vue/panels/bacnetAssistant/supervisionRules";
+import { parseRules, serializeRules, ruleIntervalFor, splitNames, regexError, SUGGESTED_RULES } from "../../src/vue/panels/bacnetAssistant/supervisionRules";
 
 test("première règle qui correspond, nom sans casse ni accents, sinon non supervisé (même logique que l'organ)", () => {
   const rules = [
@@ -24,4 +24,26 @@ test("enregistrement : textes et familles vides retirés, intervalle normalisé 
   assert.deepEqual(parseRules(text), JSON.parse(text));
   assert.deepEqual(splitNames("alarme, défaut ; ; DEF"), ["alarme", "défaut", "DEF"]);
   assert.equal(ruleIntervalFor(SUGGESTED_RULES, { category: "outputs", name: "Commande" }), "COV");
+});
+
+test("regex : casse et accents ignorés, virgules gardées, motif invalide = aucun point", () => {
+	const R = ruleIntervalFor;
+	const at = (names, name) => R([{ names, regex: true, interval: "COV" }], { category: "inputs", name });
+	assert.equal(at(["^(SA|EA)_.*Press$"], "sa_DuctPress"), "COV");
+	assert.equal(at(["^(SA|EA)_.*Press$"], "PTH_SA_DuctPress"), "0");
+	assert.equal(at(["défaut\\s\\d{1,2}$"], "DEFAUT 12"), "COV");
+	assert.equal(at(["^\\D+$"], "Pompe"), "COV", "\\D garde son sens");
+	assert.equal(at(["^\\D+$"], "P1"), "0");
+	assert.equal(at(["("], "Pompe ("), "0", "invalide : ne correspond à rien");
+	assert.equal(at([""], "Pompe"), "COV", "vide : tous les noms");
+	assert.equal(R([{ names: ["^P"], interval: "COV" }], { category: "inputs", name: "Pompe" }), "0", "sans regex : texte littéral");
+});
+
+test("regex : enregistrement et relecture, erreur affichable", () => {
+	const text = serializeRules([{ names: ["^T_\\d{1,3}$"], regex: true, categories: [], interval: "60000" }]);
+	assert.deepEqual(JSON.parse(text), [{ names: ["^T_\\d{1,3}$"], categories: [], interval: "60000", regex: true }]);
+	assert.deepEqual(parseRules(text), JSON.parse(text));
+	assert.ok(!("regex" in JSON.parse(serializeRules([{ names: ["a"], regex: false, interval: "0" }]))[0]));
+	assert.equal(regexError("^ok$"), "");
+	assert.ok(regexError("("));
 });

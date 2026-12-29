@@ -72,7 +72,17 @@
 
         <!-- points -->
         <div class="bxa-card">
-          <h4>Points</h4>
+          <div class="bxa-row bxa-prof-head">
+            <h4>Points</h4>
+            <span class="bxa-spacer"></span>
+            <span class="bxa-small bxa-muted" v-if="!busy && !dirty && target && target === linkedId">Aucune modification.</span>
+            <md-button class="md-raised md-primary md-dense" :disabled="busy || !rows.length || (!target && !name)" @click="save(false)">
+              <md-icon>save</md-icon> {{ busy ? "Enregistrement…" : saveLabel }}
+            </md-button>
+          </div>
+          <div class="bxa-progress" v-if="busy"><div :style="{ width: progress + '%' }"></div></div>
+          <div class="bxa-small bxa-muted" v-if="busy">Enregistrement du profil… {{ done }}/{{ doneTotal }}</div>
+          <div class="bxa-small bxa-error" v-if="error">{{ error }}</div>
           <div class="bxa-toolbar bxa-wrap">
             <input class="bxa-input bxa-search" type="search" v-model="filter" placeholder="Filtrer (nom, objet)…" />
             <select class="bxa-inline" v-model="typeFilter">
@@ -142,20 +152,6 @@
           <p class="bxa-small"><b>{{ summary.on }}</b> point(s) supervisé(s) sur {{ rows.length }}<span v-if="summary.parts.length"> ({{ summary.parts.join(", ") }})</span>.<span class="bxa-muted"> Les points non supervisés restent dans le profil (liaison BIM) sans être lus.</span></p>
         </div>
 
-        <div class="bxa-progress" v-if="busy"><div :style="{ width: progress + '%' }"></div></div>
-        <div class="bxa-small bxa-muted" v-if="busy">Enregistrement du profil… {{ done }}/{{ doneTotal }}</div>
-        <div class="bxa-small bxa-error" v-if="error">{{ error }}</div>
-
-        <div class="bxa-row bxa-mt">
-          <md-button class="md-raised md-primary md-dense" :disabled="busy || !rows.length || (!target && !name)" :title="'Enregistre le profil, le lie à l\'automate et démarre la supervision (historique « ' + timeSeriesLabel + ' »)'" @click="save(true)">
-            <md-icon>play_arrow</md-icon> {{ busy && start ? "Enregistrement…" : startLabel }}
-          </md-button>
-          <md-button class="md-dense" :disabled="busy || !rows.length || (!target && !name)" @click="save(false)">
-            <md-icon>save</md-icon> {{ busy && !start ? "Enregistrement…" : saveLabel }}
-          </md-button>
-          <span class="bxa-small bxa-muted">Historique au démarrage : {{ timeSeriesLabel }}</span>
-          <span class="bxa-small bxa-muted" v-if="!dirty && target && target === linkedId">Aucune modification.</span>
-        </div>
       </template>
 
       <div class="bxa-card" v-else>
@@ -352,10 +348,6 @@ export default {
     },
     dirty() {
       return this.hadFamilies || this.snapshot() !== this.saved;
-    },
-    startLabel() {
-      if (!this.target) return "Créer, lier et démarrer";
-      return this.target === this.linkedId ? "Enregistrer et démarrer" : "Enregistrer, lier et démarrer";
     },
     saveLabel() {
       if (!this.target) return "Créer et lier le profil";
@@ -628,6 +620,8 @@ export default {
 .bxa-profile-inline > .bxa-drawer-body { padding: 0 2px 0 0; }
 .bxa-drawer-body .bxa-card h4 { margin: 0 0 6px; }
 .bxa-drawer-body .bxa-card { margin-bottom: 10px; }
+.bxa-prof-head { margin-bottom: 6px; }
+.bxa-prof-head h4 { margin: 0 !important; }
 .bxa-toolbar.bxa-wrap { flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
 .bxa-bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 8px; margin-bottom: 6px; border: 1px solid var(--bxa-line); border-radius: 4px; background: rgba(68, 138, 255, 0.08); }
 .bxa-bulk.empty { background: none; opacity: 0.75; }

@@ -29,7 +29,8 @@ découverte, lecture des objets, supervision et pilotage sont traités par l'org
         <discover-tab v-show="tab === 'discover'" :store="store" @go="tab = $event"></discover-tab>
         <inventory-tab v-if="tab === 'inventory'" :key="'inventory' + state.opening" :store="store"></inventory-tab>
         <monitor-tab v-if="tab === 'monitor'" :key="'monitor' + state.opening" :store="store"></monitor-tab>
-        <report-tab v-if="tab === 'report'" :key="'report' + state.opening" :store="store"></report-tab>
+        <watch-tab v-if="tab === 'watch'" :key="'watch' + state.opening" :store="store" @go="tab = $event"></watch-tab>
+        <report-tab v-if="tab === 'report'" :key="'report' + state.opening" :store="store" @go="tab = $event"></report-tab>
         <organ-tab v-if="tab === 'organ'" :key="'organ' + state.opening" :store="store"></organ-tab>
       </template>
     </div>
@@ -47,6 +48,7 @@ import DiscoverTab from "./DiscoverTab.vue";
 import InventoryTab from "./InventoryTab.vue";
 import MonitorTab from "./MonitorTab.vue";
 import ReportTab from "./ReportTab.vue";
+import WatchTab from "./WatchTab.vue";
 import OrganTab from "./OrganTab.vue";
 import PointDrawer from "./PointDrawer.vue";
 import ProfileDrawer from "./ProfileDrawer.vue";
@@ -54,7 +56,7 @@ import { savedTab, saveTab } from "./prefs";
 
 export default {
   name: "bacnetAssistantPanel",
-  components: { DiscoverTab, InventoryTab, MonitorTab, ReportTab, OrganTab, PointDrawer, ProfileDrawer },
+  components: { DiscoverTab, InventoryTab, MonitorTab, WatchTab, ReportTab, OrganTab, PointDrawer, ProfileDrawer },
   data() {
     const store = createStore();
     this.params = null;
@@ -71,9 +73,12 @@ export default {
       // décomptes (nombres) et non les listes de points : lire `s.points` parcourrait tous les points à chaque rendu
       const points = Object.values(s.pointCounts).reduce((a, n) => a + (n || 0), 0);
       const monitored = Object.values(s.monitoring).filter((m) => m.monitored).length;
-      const toCreate = this.store.unansweredList().filter((e) => e.status === "answered").length;
+      const unanswered = this.store.unansweredList();
+      const toCreate = unanswered.filter((e) => e.status === "answered").length;
+      const silent = unanswered.filter((e) => e.status === "silent").length;
       return [
-        { id: "discover", label: "Découverte", icon: "wifi_tethering", count: toCreate || s.discovery.devices.length, alert: toCreate ? `${toCreate} IP de découverte répond(ent) maintenant : automate(s) à créer` : "", done: s.devices.length > 0 },
+        { id: "discover", label: "Découverte", icon: "wifi_tethering", count: s.discovery.devices.length, done: s.devices.length > 0 },
+        { id: "watch", label: "IP surveillées", icon: "hearing", count: toCreate || silent, alert: toCreate ? `${toCreate} IP de découverte répond(ent) maintenant : automate(s) à créer` : "" },
         { id: "inventory", label: "Automates & points", icon: "list", count: s.devices.length, done: points > 0 },
         { id: "monitor", label: "Supervision", icon: "show_chart", count: monitored, done: monitored > 0 },
         { id: "report", label: "Commissioning", icon: "assignment_turned_in" },
@@ -189,7 +194,7 @@ export default {
 .bxa-selbar { padding: 4px 8px; border: 1px solid var(--bxa-line); border-radius: 6px; }
 
 /* tableaux */
-.bxa-table-wrap { flex: 1; min-height: 0; overflow: auto; border: 1px solid var(--bxa-line); border-radius: 6px; }
+.bxa-table-wrap { flex: 1; min-height: 0; overflow: auto; border: 1px solid var(--bxa-line); border-radius: 6px; background: rgba(28, 28, 30, 0.94); }
 .bxa-table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
 .bxa-table th { position: sticky; top: 0; z-index: 1; background: #303030; text-align: left; font-weight: 500; color: var(--bxa-muted); padding: 7px 8px; border-bottom: 1px solid var(--bxa-line); white-space: nowrap; }
 .bxa-table td { padding: 5px 8px; border-bottom: 1px solid var(--bxa-line); vertical-align: middle; }

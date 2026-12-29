@@ -79,18 +79,19 @@ export const getNode = (id) => ({ id });
 export async function readOrgan() {
 	await wait(300);
 	return {
-		id: "organ-1", name: "spinal-organ-bacnet", type: "BACNET_ORGAN", canRestart: true, features: ["objectReadQueue", "readModes", "heartbeat"],
+		id: "organ-1", name: "spinal-organ-bacnet", type: "BACNET_ORGAN", canRestart: true, features: ["objectReadQueue", "readModes", "heartbeat", "liveRead", "writeCheck"],
 		attributes: [{ key: "version", value: "3.6.0" }, { key: "restart", value: false }],
 	};
 }
 export async function restartOrgan() {}
 
-// IP de découverte sans réponse suivies par l'organ ; 10.0.9.12 « répond » 8 s après l'ouverture
+// IP de découverte sans réponse notées par l'organ ; 10.0.9.12 (surveillée) « répond » 8 s après l'ouverture,
+// une IP mise sous surveillance est « sondée » 1,5 s plus tard (probeNow remis à false)
 const settingsA = { port: 47808, interface: "", apduTimeout: 3000, broadcastAddress: "255.255.255.255" };
 let unanswered = [
 	{ address: "192.168.10.40", deviceId: 1040, network: "GTB Bâtiment A", settings: settingsA, firstMissedAt: Date.now() - 3 * 86400e3, lastProbeAt: Date.now() - 120e3, attempts: 412, answered: null },
 	{ address: "192.168.10.41", deviceId: "", network: "GTB Bâtiment A", settings: settingsA, firstMissedAt: Date.now() - 3 * 86400e3, lastProbeAt: Date.now() - 120e3, attempts: 412, answered: null },
-	{ address: "10.0.9.12", deviceId: "", network: "Chaufferie", settings: settingsA, firstMissedAt: Date.now() - 86400e3, lastProbeAt: Date.now() - 200e3, attempts: 150, answered: null },
+	{ address: "10.0.9.12", deviceId: "", network: "Chaufferie", settings: settingsA, firstMissedAt: Date.now() - 86400e3, lastProbeAt: Date.now() - 200e3, attempts: 150, answered: null, watched: true },
 	{ address: "192.168.10.22", deviceId: 1002, network: "GTB Bâtiment A", settings: settingsA, firstMissedAt: Date.now() - 5 * 86400e3, lastProbeAt: Date.now() - 4 * 86400e3, attempts: 3, answered: { at: Date.now() - 4 * 86400e3, deviceId: 1002, name: "CTA-02", address: "192.168.10.22" } },
 ];
 const unansweredWatchers = [];
@@ -106,6 +107,11 @@ export async function watchUnanswered(organ, onChange) {
 export async function saveUnanswered(organ, list) {
 	unanswered = JSON.parse(JSON.stringify(list));
 	unansweredWatchers.forEach((cb) => cb(JSON.parse(JSON.stringify(unanswered))));
+	if (unanswered.some((e) => e.probeNow))
+		setTimeout(() => {
+			unanswered = unanswered.map((e) => (e.probeNow ? { ...e, probeNow: false, lastProbeAt: Date.now(), attempts: e.attempts + 1 } : e));
+			unansweredWatchers.forEach((cb) => cb(JSON.parse(JSON.stringify(unanswered))));
+		}, 1500);
 }
 
 export async function loadNetworks() {
@@ -176,7 +182,20 @@ export async function submitObjectRead(ctx, device, types, mode = "force") {
 	return { device, mode };
 }
 
-export async function trackObjectRead({ device, mode }, onProgress) {
+// ?stall=1 : le premier automate lu paraît « sans nouvelles », puis l'organ termine la lecture 3 s plus tard
+const STALL = typeof location !== "undefined" && /[?&]stall=1/.test(location.search);
+let stalled = false;
+export async function trackObjectRead({ device, mode }, onProgress, onLate) {
+	if (STALL && !stalled) {
+		stalled = true;
+		onProgress(10, "lit la liste des objets");
+		await wait(600);
+		setTimeout(() => {
+			if (!points[device.id]) points[device.id] = [[0, 1, "T_Ambiante", "degrees celsius", 21.5]];
+			if (onLate) onLate({ ok: true, skipped: false, reason: "" });
+		}, 3000);
+		return { ok: false, stalled: true, reason: "l'organ ne donne plus de nouvelles : vérifiez qu'il est démarré (suivi maintenu : mis à jour si l'organ termine la lecture)" };
+	}
 	onProgress(-1, "a mis la demande en file d'attente", true);
 	for (let attempt = 1; attempt <= 2; attempt++) {
 		await takeSlot();
@@ -213,8 +232,8 @@ export async function trackObjectRead({ device, mode }, onProgress) {
 	return { ok: false, reason: "échec" };
 }
 
-export async function readDeviceObjects(ctx, device, types, onProgress, mode = "force") {
-	return trackObjectRead(await submitObjectRead(ctx, device, types, mode), onProgress);
+export async function readDeviceObjects(ctx, device, types, onProgress, mode = "force", onLate) {
+	return trackObjectRead(await submitObjectRead(ctx, device, types, mode), onProgress, onLate);
 }
 
 export async function listPendingReads() {
@@ -240,6 +259,29 @@ export async function releasePriority(organ, device, point, priority) {
 	values[point.id] = active ? active.value : result.relinquishDefault;
 	(watchers[point.id] || []).forEach((cb) => cb(values[point.id]));
 	return result;
+}
+
+// analyse complète : l'automate #1003 ne répond pas ; BO1 de CTA-01 refuse l'écriture ; AV1 a sa P16 occupée
+export async function liveRead(organ, device, points) {
+	await wait(120 + points.length * 30);
+	if (device.deviceId === 1003) return points.map((p, i) => (i === 0 ? { error: "BacnetError - timeout", ms: 3000 } : { skipped: true, error: "non lu : automate sans réponse à une lecture précédente" }));
+	return points.map((p) => ({ value: p.value === "" ? null : p.value, ms: device.deviceId === 2001 ? 1800 + Math.round(Math.random() * 400) : 30 + Math.round(Math.random() * 60) }));
+}
+export async function writeCheck(organ, device, points) {
+	await wait(200 + points.length * 150);
+	return points.map((p) => {
+		const short = { 1: "AO", 2: "AV", 4: "BO", 5: "BV", 14: "MO", 19: "MV" }[p.typeId] + p.instance;
+		if (device.deviceId === 1001 && short === "BO1") return { status: "failed", reason: "écriture refusée : BacnetError - Class:2 - Code:40 (WRITE_ACCESS_DENIED)", value: p.value, released: true, ms: 300 };
+		if (short === "AV1") return { status: "skipped", reason: "priorité 16 déjà occupée (valeur 22) : test non réalisé pour ne pas l'écraser", activePriority: 16 };
+		return { status: "ok", reason: "écriture acceptée et relue", value: p.value, activePriority: null, released: true, ms: 250 };
+	});
+}
+let savedReport = null;
+export async function saveCommissioningReport(organ, report) {
+	savedReport = JSON.parse(JSON.stringify(report));
+}
+export async function loadCommissioningReport() {
+	return savedReport ? JSON.parse(JSON.stringify(savedReport)) : null;
 }
 
 export async function readPriorityArray(organ, device, point) {

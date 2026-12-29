@@ -2,6 +2,43 @@
 
 ## Non publié
 
+### Règles de supervision : expressions régulières
+- Pour chaque règle, le nom du point est filtré par « contient » (textes séparés par des virgules) ou « regex » (casse et accents ignorés). Une expression invalide est signalée sous le champ et bloque l'enregistrement.
+- Appliqué par l'organ (à mettre à jour) et par « Règles du site » dans l'éditeur de profil.
+
+### Commissioning : analyse complète (lecture en direct, test d'écriture non intrusif), rapport par automate
+- Options de l'analyse : « Lecture en direct » (cochée ; l'organ relit jusqu'à 20 points par automate, types variés) et « Test d'écriture non intrusif » (à cocher, avec confirmation ; jusqu'à 5 points pilotables par automate, valeur actuelle réécrite en P16, relue, relâchée). Un automate à la fois ; test d'écriture sauté pour un automate muet en lecture. Options grisées si l'organ est trop ancien.
+- Nouveaux constats : automate sans réponse en lecture directe (critique), lectures directes en échec, réponse lente, écriture refusée, priorité 16 non relâchée (critique, ouvre la fiche du point), test non réalisé. La lecture directe compte dans la communication, un test d'écriture réussi compte comme commande testée.
+- Vue « Par automate » : état, points, profil, communication, lecture directe (réussites, temps moyen), écriture, constats, et détail des tests et des valeurs suspectes.
+- Rapport imprimé : tableau des automates avec les résultats des tests et une section détaillée par automate.
+- Le rapport est enregistré dans l'organ (Hub, attribut `commissioningReport`) et rechargé à l'ouverture de l'assistant, depuis n'importe quel poste.
+
+### Commissioning : analyse plus complète et score explicable
+- Nouveaux contrôles : valeurs suspectes (codes de défaut capteur, hors plage min/max déclarée, température improbable), noms de points en double (liaison BIM ambiguë), points analogiques sans unité, adresse partagée par plusieurs automates, supervision sans historique, indicateurs de communication absents, commandes testées sur chaque automate pilotable, points laissés forcés après un test de la session.
+- Score : moyenne pondérée de 7 domaines (identification, inventaire, valeurs, profils, supervision, communication, commandes), affichés en barres ; plafonné à 69 tant qu'il reste un constat critique.
+- Constats : action conseillée pour chacun, filtres par niveau et recherche, automate cliquable (ouvre l'automate, ou la fiche du point forcé).
+- Points de contrôle : seuls ceux en échec sont affichés par défaut (« voir tout »). L'onglet défile en entier.
+- Rapport imprimé : conformité par domaine, actions conseillées, cadre de validation (réalisé par / validé par). Export CSV des constats avec l'action.
+- Analyse sortie dans `commissioning.js`, testée (`tools/tests/commissioning.test.js`).
+
+### Récupération des points : plus d'échec silencieux
+- Onglet en arrière-plan ou navigateur occupé : le Studio ne déclare plus l'organ « sans nouvelles » sur des nouvelles simplement reçues en retard (le délai repart de zéro quand sa propre minuterie a été ralentie).
+- « Sans nouvelles » : échec affiché, mais la demande n'est plus retirée du Hub et reste suivie ; si l'organ termine la lecture, l'automate repasse en « objets lus », ses points sont chargés et un message le signale.
+- Fin d'un lot de lectures : message récapitulant les échecs et leurs motifs (auparavant visibles seulement dans l'infobulle « échec »).
+
+### Liste des points : valeurs plus lisibles
+- Valeurs en bleu clair (Actif en vert, Inactif en gris), unité courte en plus petit (`liters_per_second` → l/s, `parts_per_million` → ppm… ; noms d'unité BACnet avec « _ » reconnus), colonne plus large, fond du tableau opaque au-dessus de la maquette 3D.
+
+### Profil : un seul bouton « Enregistrer », en haut du tableau
+- « Enregistrer et démarrer » est retiré : la supervision se démarre depuis l'onglet Supervision (ou lors du partage aux automates identiques).
+- « Enregistrer » (ou « Créer et lier le profil ») est placé en haut de la carte Points, avec la progression et les erreurs juste en dessous.
+
+### Onglet « IP surveillées »
+- Nouvel onglet, à côté de « Découverte », qui regroupe les IP de découverte sans réponse : filtres (muettes, surveillées, répondent, créées), recherche, dates de première absence et de dernier essai, état.
+- La surveillance n'est plus automatique : « surveiller » (par IP ou pour toutes les IP affichées) demande à l'organ une sonde immédiate puis toutes les 5 min ; « arrêter » l'interrompt ; « oublier » et « Retirer les créées » nettoient la liste.
+- IP qui répond : pastille sur l'onglet, message, et « préparer sa découverte » (onglet Découverte pré-rempli en unicast).
+- La carte de la Découverte et la section du rapport de commissioning n'affichent plus qu'un résumé, avec un lien vers l'onglet ; les constats et le rapport imprimé gardent le détail.
+
 ### Commissioning : analyse sans gel, gardée entre onglets, IP sans réponse
 - Analyse sur un gros site : plus de gel du navigateur. Les onglets et la liste des automates comptaient les points en relisant toutes les listes (≈ 10 ms à chaque changement, répétés pour chaque automate) ; ils utilisent les décomptes, les points sont indexés, et la supervision / communication sont appliquées par lots (pause maximale mesurée : 260 ms → 81 ms sur 64 automates / 24 000 points).
 - L'analyse continue quand on change d'onglet (état gardé par l'assistant) ; message à la fin si l'onglet a été quitté.
