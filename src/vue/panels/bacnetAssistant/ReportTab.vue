@@ -59,7 +59,7 @@
 </template>
 
 <script>
-import { objectType, healthOf, downloadCsv } from "./store";
+import { objectType, commHealth, commStatus, downloadCsv } from "./store";
 
 const LEVELS = { crit: "critique", warn: "avertissement", info: "info" };
 const esc = (s) => String(s === undefined || s === null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
@@ -134,11 +134,12 @@ export default {
         else if ((byName.get(d.name) || []).length > 1) add("warn", d, `Nom « ${d.name} » partagé par plusieurs automates`);
         if (!d.address) add("crit", d, "Adresse IP absente : l'organ ne peut pas joindre l'automate");
 
-        const health = healthOf(c.bacnetStatus !== undefined ? c.bacnetStatus : c.pingStatus);
+        const health = commHealth(c);
+        const st = commStatus("bacnet", c.bacnetStatus) || commStatus("ping", c.pingStatus);
         if (health !== "unknown") s.commKnown++;
         if (health === "crit") {
           s.commKo++;
-          add("crit", d, `Communication en défaut (${c.bacnetStatus !== undefined ? c.bacnetStatus : c.pingStatus})`);
+          add("crit", d, `Communication en défaut (${st ? st.label : "?"})`);
         } else if (health === "warn" || Number(c.failedPoints) > 0) add("warn", d, `Communication dégradée${c.failedPoints ? ` : ${c.failedPoints} point(s) en échec` : ""}`);
 
         if (!points.length) add("warn", d, "Aucun point dans le graphe : lancez « Récupérer les variables »");

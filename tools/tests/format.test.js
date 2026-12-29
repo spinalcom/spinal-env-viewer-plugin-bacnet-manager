@@ -33,3 +33,26 @@ test("ago et sparkPath", () => {
 	assert.equal(sparkPath([{ v: 1 }]), "", "au moins deux valeurs");
 	assert.match(sparkPath([{ v: 1 }, { v: 2 }, { v: "x" }]), /^M[\d.]+,[\d.]+L[\d.]+,[\d.]+$/);
 });
+
+test("correspondance des codes de communication publiés par l'organ", async () => {
+	const { commStatus, commHealth, commFieldOf, agoSince } = await import("../../src/vue/panels/bacnetAssistant/format");
+	assert.equal(commStatus("bacnet", 1).label, "en ligne");
+	assert.equal(commStatus("bacnet", 2).tone, "warn");
+	assert.equal(commStatus("bacnet", "0").tone, "crit");
+	assert.equal(commStatus("bacnet", -1).label, "arrêtée");
+	assert.equal(commStatus("bacnet", -2).tone, "unknown");
+	assert.equal(commStatus("ping", -1).label, "en attente");
+	assert.equal(commStatus("bacnet", "degraded").code, 2);
+	assert.equal(commStatus("bacnet", "KO").tone, "crit");
+	assert.equal(commStatus("bacnet", ""), null);
+	assert.equal(commHealth({ bacnetStatus: 2 }), "warn");
+	assert.equal(commHealth({ pingStatus: 0 }), "crit");
+	assert.equal(commHealth({}), "unknown");
+	assert.equal(commFieldOf("bacnet_indicator_read_success_rate", "Bacnet Success rate (last request)"), "successRate");
+	assert.equal(commFieldOf(undefined, "Bacnet Success rate (last request)"), "successRate");
+	assert.equal(commFieldOf(undefined, "Bacnet Last successful response"), "bacnetLast");
+	assert.equal(commFieldOf(undefined, "Last ping"), "pingLast");
+	assert.equal(commFieldOf(undefined, "Ping status"), "pingStatus");
+	assert.match(agoSince(new Date(Date.now() - 120e3).toISOString()), /il y a 2 min/);
+	assert.equal(agoSince(""), "");
+});

@@ -38,10 +38,11 @@ const monitoring = {
 	"dev-4": { profile: "Chaufferie", monitored: true, timeSeries: "all" },
 };
 const communication = {
-	"dev-1": { bacnetStatus: "OK", bacnetResponseTime: 42, successfulPoints: 10, failedPoints: 0 },
-	"dev-2": { bacnetStatus: "OK", bacnetResponseTime: 61, successfulPoints: 3, failedPoints: 0 },
-	"dev-3": { bacnetStatus: "KO", pingStatus: "KO" },
-	"dev-4": { bacnetStatus: "Degraded", bacnetResponseTime: 380, failedPoints: 1 },
+	// codes publiés par l'organ : 1 en ligne, 2 dégradée, 0 hors ligne, -1 arrêtée, -2 en attente
+	"dev-1": { bacnetStatus: 1, bacnetLast: new Date(Date.now() - 95e3).toISOString(), bacnetResponseTime: 42, successRate: 100, failureRate: 0, successfulPoints: 10, failedPoints: 0, pingStatus: 1, pingResponseTime: 3.4, pingLast: new Date(Date.now() - 20e3).toISOString() },
+	"dev-2": { bacnetStatus: 1, bacnetLast: new Date(Date.now() - 30e3).toISOString(), bacnetResponseTime: 61, successRate: 100, failureRate: 0, successfulPoints: 3, failedPoints: 0 },
+	"dev-3": { bacnetStatus: 0, bacnetLast: new Date(Date.now() - 4 * 3600e3).toISOString(), successRate: 0, failureRate: 100, successfulPoints: 0, failedPoints: 12, pingStatus: 0, pingLast: new Date(Date.now() - 50e3).toISOString() },
+	"dev-4": { bacnetStatus: 2, bacnetLast: new Date(Date.now() - 400e3).toISOString(), bacnetResponseTime: 380, successRate: 87.5, failureRate: 12.5, successfulPoints: 7, failedPoints: 1 },
 };
 
 // ?big : CTA-01 avec 600 points (mesure des performances)

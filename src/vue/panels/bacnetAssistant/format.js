@@ -68,6 +68,86 @@ export function healthOf(value) {
 	return "unknown";
 }
 
+/**
+ * Correspondance des codes publiés par l'organ dans les indicateurs de communication
+ * (même table que ses profils d'indicateurs, catégorie « value legend » de chaque point).
+ */
+export const COMM_STATUS = {
+	bacnet: [
+		{ code: 1, key: "online", label: "en ligne", tone: "ok", help: "les dernières lectures BACnet ont répondu" },
+		{ code: 2, key: "degraded", label: "dégradée", tone: "warn", help: "1 ou 2 cycles de lecture consécutifs en échec" },
+		{ code: 0, key: "offline", label: "hors ligne", tone: "crit", help: "3 cycles de lecture consécutifs en échec ou plus" },
+		{ code: -1, key: "stopped", label: "arrêtée", tone: "unknown", help: "supervision arrêtée : l'organ ne lit plus l'automate" },
+		{ code: -2, key: "unknown", label: "en attente", tone: "unknown", help: "supervision démarrée, aucun cycle de lecture terminé" },
+	],
+	ping: [
+		{ code: 1, key: "online", label: "répond", tone: "ok", help: "l'automate répond au ping" },
+		{ code: 0, key: "offline", label: "ne répond pas", tone: "crit", help: "pas de réponse au ping" },
+		{ code: -1, key: "unknown", label: "en attente", tone: "unknown", help: "aucun ping encore effectué" },
+	],
+};
+
+/**
+ * Lit un état publié (code chiffré, ou texte pour les anciens organs) :
+ * { code, label, tone, help, raw } ; null si rien n'est publié.
+ */
+export function commStatus(kind, value) {
+	if (value === undefined || value === null || value === "") return null;
+	const list = COMM_STATUS[kind] || [];
+	const s = String(value).trim().toLowerCase();
+	const num = typeof value === "number" ? value : /^-?\d+$/.test(s) ? Number(s) : NaN;
+	const entry = list.find((e) => (Number.isFinite(num) ? e.code === num : e.key === s));
+	if (entry) return { ...entry, raw: value };
+	return { code: undefined, label: String(value), tone: healthOf(value), help: "valeur non reconnue", raw: value };
+}
+
+/** identifiants (idNetwork) des points d'indicateurs publiés par l'organ → champ lu par l'assistant */
+const COMM_FIELDS = {
+	bacnet_indicator_communication: "bacnetStatus",
+	bacnet_indicator_last_response: "bacnetLast",
+	bacnet_indicator_response_time: "bacnetResponseTime",
+	bacnet_indicator_read_success_rate: "successRate",
+	bacnet_indicator_read_failure_rate: "failureRate",
+	bacnet_indicator_read_successes: "successfulPoints",
+	bacnet_indicator_read_failures: "failedPoints",
+	bacnet_ping_status: "pingStatus",
+	bacnet_ping_last_check: "pingLast",
+	bacnet_ping_response_time: "pingResponseTime",
+};
+
+/** champ d'un point d'indicateur : par son identifiant, sinon par son nom (anciens organs) */
+export function commFieldOf(idNetwork, name) {
+	if (idNetwork && COMM_FIELDS[idNetwork]) return COMM_FIELDS[idNetwork];
+	const n = String(name || "").toLowerCase();
+	const k = n.includes("ping") ? "ping" : "bacnet";
+	if (n.includes("status")) return k + "Status";
+	if (n.includes("response time")) return k + "ResponseTime";
+	if (n.includes("success rate")) return "successRate";
+	if (n.includes("failure rate")) return "failureRate";
+	if (n.includes("failed points")) return "failedPoints";
+	if (n.includes("successful points")) return "successfulPoints";
+	if (n.includes("last successful response") || n.includes("last ping") || n.startsWith("last")) return k + "Last";
+	return null;
+}
+
+/** santé globale d'un automate : état BACnet s'il est publié, sinon celui du ping */
+export function commHealth(c) {
+	const st = commStatus("bacnet", c && c.bacnetStatus) || commStatus("ping", c && c.pingStatus);
+	return st ? st.tone : "unknown";
+}
+
+/** « il y a 3 min » depuis une date ISO / un horodatage ; "" si absent */
+export function agoSince(value) {
+	if (value === undefined || value === null || value === "") return "";
+	const t = typeof value === "number" ? value : Date.parse(value);
+	if (!Number.isFinite(t) || t <= 0) return "";
+	const s = Math.max(0, Math.round((Date.now() - t) / 1000));
+	if (s < 60) return `il y a ${s} s`;
+	if (s < 3600) return `il y a ${Math.round(s / 60)} min`;
+	if (s < 86400) return `il y a ${Math.round(s / 3600)} h`;
+	return new Date(t).toLocaleString("fr-FR");
+}
+
 export function downloadCsv(filename, rows) {
 	const esc = (v) => {
 		const s = v === undefined || v === null ? "" : String(v);

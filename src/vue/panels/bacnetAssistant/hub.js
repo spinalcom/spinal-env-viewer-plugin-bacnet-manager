@@ -20,6 +20,7 @@ import { writeProfile, linkProfile, linkedProfile, autoIntervalsOf, updateProfil
 import { categoryOfItemType } from "./profilePlan";
 import { findProfileContext, getProfileContext, setInfo } from "./profileWriter";
 import { parseRules, serializeRules, RULES_INFO_KEY } from "./supervisionRules";
+import { commFieldOf } from "./format";
 import { isListenerMonitored } from "../../../js/monitoringActionState";
 import { getTimeSeriesMode, setListenerTimeSeries } from "../../../js/timeSeriesModes";
 import { SpinalServiceTimeseries } from "spinal-model-timeseries";
@@ -222,19 +223,12 @@ export async function loadCommunication(deviceId) {
 	const controlPoints = await device.getChildren([CONTROL_POINTS_RELATION]);
 	const result = {};
 	for (const cp of controlPoints.filter(Boolean)) {
-		const cpName = cp.getName().get().toLowerCase();
-		const kind = cpName.includes("ping") ? "ping" : "bacnet";
 		const endpoints = await cp.getChildren([SpinalBmsEndpoint.relationName]);
 		for (const ep of endpoints.filter(Boolean)) {
-			const name = ep.getName().get().toLowerCase();
+			const field = commFieldOf(val(ep.info.idNetwork), ep.getName().get());
+			if (!field) continue;
 			const element = await ep.getElement(true);
-			const value = val(element && element.currentValue);
-			const k = name.includes("ping") ? "ping" : kind;
-			if (name.includes("status")) result[k + "Status"] = value;
-			else if (name.includes("response time")) result[k + "ResponseTime"] = value;
-			else if (name.includes("failed points")) result.failedPoints = value;
-			else if (name.includes("successful points")) result.successfulPoints = value;
-			else if (name.includes("last")) result[k + "Last"] = value;
+			result[field] = val(element && element.currentValue);
 		}
 	}
 	return result;

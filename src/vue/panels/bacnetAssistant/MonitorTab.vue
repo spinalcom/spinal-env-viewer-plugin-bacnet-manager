@@ -52,11 +52,12 @@
           <tr>
             <th class="bxa-check-col"><input type="checkbox" :checked="allChecked" title="Tout sélectionner" @change="toggleAll($event.target.checked)" /></th>
             <th>Automate</th><th v-if="multiNetwork">Réseau</th><th>Profil</th><th>Supervision</th>
-            <th title="Indicateurs suivis par l'organ pour cet automate : communication BACnet, ping réseau">Indicateurs</th><th>Communication</th><th></th>
+            <th title="Indicateurs suivis par l'organ pour cet automate : communication BACnet, ping réseau">Indicateurs</th><th title="État publié par l'organ ; cliquer sur une ligne pour le détail des valeurs">Communication</th><th></th>
           </tr>
         </thead>
         <tbody>
-          <tr v-for="r in filtered" :key="r.d.id" :class="{ sel: selected.includes(r.d.id) }">
+          <template v-for="r in filtered">
+          <tr :key="r.d.id" :class="{ sel: selected.includes(r.d.id) }">
             <td class="bxa-check-col"><input type="checkbox" :value="r.d.id" v-model="selected" /></td>
             <td><b>{{ r.d.name || "(sans nom)" }}</b> <small>#{{ r.d.deviceId }} · {{ r.d.address }}</small></td>
             <td v-if="multiNetwork" class="bxa-muted">{{ r.d.networkName }}</td>
@@ -80,8 +81,14 @@
                 @click="store.monitorAction('indicator', [r.d.id], { kind: k.kind, enabled: !(r.m.indicators || {})[k.kind] })"
               >{{ k.short }}</button>
             </td>
-            <td>
-              <span class="bxa-pill" :class="r.comm" :title="commTitle(r.c)">{{ commLabel(r) }}</span>
+            <td class="bxa-comm-cell">
+              <button v-if="r.bs || r.ps" type="button" class="bxa-comm" :aria-expanded="String(!!open[r.d.id])" :title="commTitle(r)" @click="toggleOpen(r.d.id)">
+                <span v-if="r.bs" class="bxa-pill" :class="r.bs.tone">{{ r.bs.label }}</span>
+                <span v-if="r.ps" class="bxa-ping" :class="r.ps.tone">ping {{ pingShort(r) }}</span>
+                <small class="bxa-muted" v-if="commSummary(r.c)">{{ commSummary(r.c) }}</small>
+                <i class="md-icon md-icon-font bxa-comm-more">{{ open[r.d.id] ? "expand_less" : "expand_more" }}</i>
+              </button>
+              <span v-else class="bxa-muted" title="L'organ n'a publié aucun indicateur pour cet automate : activez les indicateurs (colonne précédente) et démarrez la supervision">—</span>
             </td>
             <td class="num bxa-nowrap">
               <md-button v-if="r.m.monitored" class="md-icon-button md-dense" title="Arrêter la supervision" :disabled="r.m.busy" @click="store.monitorAction('stop', [r.d.id])"><md-icon>stop</md-icon></md-button>
@@ -99,8 +106,38 @@
               </bxa-menu>
             </td>
           </tr>
+          <tr v-if="open[r.d.id] && (r.bs || r.ps)" :key="r.d.id + '-comm'" class="bxa-comm-row">
+            <td></td>
+            <td :colspan="multiNetwork ? 7 : 6">
+              <table class="bxa-comm-detail">
+                <thead><tr><th>Indicateur</th><th>Valeur publiée</th><th>Signification</th></tr></thead>
+                <tbody>
+                  <tr v-for="l in commDetails(r)" :key="l.label">
+                    <td>{{ l.label }}</td>
+                    <td class="bxa-mono">{{ l.value }}</td>
+                    <td><span v-if="l.tone" class="bxa-pill" :class="l.tone">{{ l.meaning }}</span><span v-else>{{ l.meaning }}</span></td>
+                  </tr>
+                </tbody>
+              </table>
+            </td>
+          </tr>
+          </template>
         </tbody>
       </table>
+      <details class="bxa-legend" v-if="filtered.length">
+        <summary>Correspondance des valeurs de communication</summary>
+        <div class="bxa-legend-cols">
+          <div v-for="g in LEGEND" :key="g.kind">
+            <b>{{ g.title }}</b>
+            <table class="bxa-comm-detail">
+              <tbody>
+                <tr v-for="e in g.list" :key="e.code"><td class="bxa-mono">{{ e.code }}</td><td><span class="bxa-pill" :class="e.tone">{{ e.label }}</span></td><td class="bxa-muted">{{ e.help }}</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <p class="bxa-muted">Temps de réponse : médiane des lectures du dernier cycle. Taux de réussite et points en échec : dernier cycle de lecture.</p>
+      </details>
       <div class="bxa-empty" v-if="!filtered.length">{{ loading ? "Lecture de l'état de supervision…" : rows.length ? "Aucun automate ne correspond au filtre." : "Aucun automate dans le graphe." }}</div>
     </div>
 
@@ -126,7 +163,7 @@
 </template>
 
 <script>
-import { healthOf } from "./store";
+import { commStatus, commHealth, agoSince, COMM_STATUS } from "./store";
 const { spinalPanelManagerService } = require("spinal-env-viewer-panel-manager-service");
 
 import { TIME_SERIES, INDICATORS, savedTimeSeries, saveTimeSeries, timeSeriesLabel, timeSeriesShort } from "./prefs";
@@ -143,7 +180,11 @@ export default {
   data() {
     this.TIME_SERIES = TIME_SERIES;
     this.INDICATORS = INDICATORS;
-    return { state: this.store.state, filter: "", show: "", selected: [], bulkTimeSeries: savedTimeSeries(), loading: false, busy: false };
+    this.LEGEND = [
+      { kind: "bacnet", title: "Communication BACnet", list: COMM_STATUS.bacnet },
+      { kind: "ping", title: "Ping réseau", list: COMM_STATUS.ping },
+    ];
+    return { open: {}, state: this.store.state, filter: "", show: "", selected: [], bulkTimeSeries: savedTimeSeries(), loading: false, busy: false };
   },
   watch: {
     bulkTimeSeries(value) {
@@ -154,7 +195,7 @@ export default {
     rows() {
       return this.state.devices.map((d) => {
         const c = this.state.communication[d.id] || {};
-        return { d, m: this.state.monitoring[d.id] || NONE, c, comm: healthOf(c.bacnetStatus !== undefined ? c.bacnetStatus : c.pingStatus) };
+        return { d, m: this.state.monitoring[d.id] || NONE, c, bs: commStatus("bacnet", c.bacnetStatus), ps: commStatus("ping", c.pingStatus), comm: commHealth(c) };
       });
     },
     filtered() {
@@ -240,17 +281,43 @@ export default {
       await this.store.run(() => this.store.monitorAction("indicator", this.selected, { kind, enabled }));
       this.busy = false;
     },
-    commLabel(r) {
-      const c = r.c;
-      if (c.bacnetStatus === undefined && c.pingStatus === undefined) return "—";
-      const parts = [];
-      if (c.bacnetStatus !== undefined) parts.push(String(c.bacnetStatus));
-      if (c.failedPoints) parts.push(`${c.failedPoints} pt(s) en échec`);
-      if (c.bacnetResponseTime !== undefined && c.bacnetResponseTime !== "") parts.push(`${Math.round(Number(c.bacnetResponseTime))} ms`);
-      return parts.join(" · ") || String(c.pingStatus);
+    toggleOpen(id) {
+      this.open = { ...this.open, [id]: !this.open[id] };
     },
-    commTitle(c) {
-      return Object.entries(c).map(([k, v]) => `${k} : ${v}`).join("\n");
+    pingShort(r) {
+      const t = Number(r.c.pingResponseTime);
+      return r.ps.tone === "ok" && Number.isFinite(t) && t > 0 ? `${Math.round(t)} ms` : r.ps.label;
+    },
+    /** résumé court à côté de l'état : points en échec, sinon temps de réponse (le reste est dans le détail) */
+    commSummary(c) {
+      const ko = Number(c.failedPoints || 0);
+      const total = ko + Number(c.successfulPoints || 0);
+      if (ko) return `${ko}/${total} en échec`;
+      const t = Number(c.bacnetResponseTime);
+      return c.bacnetResponseTime !== undefined && c.bacnetResponseTime !== "" && Number.isFinite(t) && t > 0 ? `${Math.round(t)} ms` : "";
+    },
+    commTitle(r) {
+      return this.commDetails(r).map((l) => `${l.label} : ${l.value}${l.meaning && l.meaning !== l.value ? ` → ${l.meaning}` : ""}`).join("\n") + "\n\nCliquer pour afficher le détail";
+    },
+    /** lignes du détail : valeur brute publiée par l'organ et sa signification */
+    commDetails(r) {
+      const c = r.c;
+      const has = (v) => v !== undefined && v !== null && v !== "";
+      const num = (v, unit) => (has(v) && Number.isFinite(Number(v)) ? `${Math.round(Number(v) * 10) / 10} ${unit}`.trim() : String(v));
+      const lines = [];
+      if (r.bs) lines.push({ label: "Communication BACnet", value: String(r.bs.raw), meaning: `${r.bs.label} — ${r.bs.help}`, tone: r.bs.tone });
+      if (has(c.bacnetLast)) lines.push({ label: "Dernière réponse BACnet", value: String(c.bacnetLast), meaning: agoSince(c.bacnetLast) || "jamais" });
+      if (has(c.bacnetResponseTime)) lines.push({ label: "Temps de réponse (dernier cycle)", value: num(c.bacnetResponseTime, "ms"), meaning: "médiane des lectures du dernier cycle" });
+      if (has(c.successfulPoints) || has(c.failedPoints)) {
+        const ok = Number(c.successfulPoints || 0);
+        const ko = Number(c.failedPoints || 0);
+        lines.push({ label: "Points lus (dernier cycle)", value: `${ok} réussi(s) / ${ko} en échec`, meaning: ok + ko ? `${ko ? ko + " point(s) sans réponse" : "tous les points ont répondu"} sur ${ok + ko}` : "aucun point lu", tone: ko ? (ok ? "warn" : "crit") : ok ? "ok" : "" });
+      }
+      if (has(c.successRate)) lines.push({ label: "Taux de réussite (dernier cycle)", value: num(c.successRate, "%"), meaning: has(c.failureRate) ? `échec : ${num(c.failureRate, "%")}` : "" });
+      if (r.ps) lines.push({ label: "Ping réseau", value: String(r.ps.raw), meaning: `${r.ps.label} — ${r.ps.help}`, tone: r.ps.tone });
+      if (has(c.pingResponseTime) && r.ps && r.ps.tone === "ok") lines.push({ label: "Temps de ping", value: num(c.pingResponseTime, "ms"), meaning: "" });
+      if (has(c.pingLast)) lines.push({ label: "Dernier ping", value: String(c.pingLast), meaning: agoSince(c.pingLast) || "jamais" });
+      return lines;
     },
     openIndicators(d) {
       const ctx = this.store.params();
@@ -278,5 +345,21 @@ export default {
   border: 1px solid rgba(255, 255, 255, 0.25); background: transparent; color: inherit; opacity: 0.7; }
 .bxa-chip.on { background: var(--md-theme-default-accent, #448aff); border-color: transparent; color: #fff; opacity: 1; }
 .bxa-chip:disabled { cursor: not-allowed; opacity: 0.35; }
+.bxa-comm { font: inherit; color: inherit; background: none; border: 0; padding: 2px 4px; margin: 0 -4px; border-radius: 4px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; text-align: left; }
+.bxa-comm:hover { background: var(--bxa-hover); }
+.bxa-comm small { margin: 0; }
+.bxa-comm-more { font-size: 16px !important; opacity: 0.5; }
+.bxa-ping { font-size: 11px; padding: 0 6px; border-radius: 9px; border: 1px solid var(--bxa-line); color: var(--bxa-muted); white-space: nowrap; }
+.bxa-ping.ok { color: var(--bxa-ok); }
+.bxa-ping.crit { color: var(--bxa-crit); border-color: var(--bxa-crit); }
+.bxa-comm-row > td { background: rgba(255, 255, 255, 0.03); padding-top: 4px; padding-bottom: 8px; }
+.bxa-comm-detail { border-collapse: collapse; font-size: 12px; }
+.bxa-comm-detail th { text-align: left; font-weight: 500; color: var(--bxa-muted); padding: 2px 16px 2px 0; }
+.bxa-comm-detail td { padding: 2px 16px 2px 0; vertical-align: top; }
+.bxa-mono { font-family: ui-monospace, monospace; font-size: 11px; }
+.bxa-legend { margin: 8px 4px; font-size: 12px; }
+.bxa-legend summary { cursor: pointer; color: var(--bxa-muted); }
+.bxa-legend-cols { display: flex; flex-wrap: wrap; gap: 24px; margin-top: 6px; }
+.bxa-legend p { margin: 6px 0 0; }
 .bxa-chip:focus-visible { outline: 2px solid var(--md-theme-default-accent, #448aff); outline-offset: 1px; }
 </style>

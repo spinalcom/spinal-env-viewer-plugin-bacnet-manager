@@ -14,7 +14,7 @@ import { objectType, SENSOR_TYPES } from "./bacnetTypes";
 // modules extraits, réexportés pour les composants qui importent depuis ./store
 export { OBJECT_TYPES, objectType, SENSOR_TYPES } from "./bacnetTypes";
 export { parseTargets, excelToTargetLines } from "./targets";
-export { unitShort, fmtValue, fmtPoint, ago, sparkPath, healthOf, downloadCsv } from "./format";
+export { unitShort, fmtValue, fmtPoint, ago, sparkPath, healthOf, commStatus, commHealth, agoSince, COMM_STATUS, downloadCsv } from "./format";
 
 /* valeurs mises à jour qui clignotent : au plus FLASH_MAX par fenêtre de FLASH_WINDOW ms */
 const FLASH_WINDOW = 1000; // ms

@@ -2,6 +2,12 @@
 
 ## Non publié
 
+### Supervision : détail des valeurs de communication
+- Colonne « Communication » : état traduit (en ligne, dégradée, hors ligne, arrêtée, en attente) au lieu du code brut publié par l'organ, état du ping, points en échec ou temps de réponse.
+- Clic sur l'état : détail par automate (valeur publiée, signification) — dernière réponse, temps de réponse, points lus / en échec, taux de réussite, ping.
+- Légende « Correspondance des valeurs de communication » sous le tableau (codes BACnet 1 / 2 / 0 / -1 / -2, ping 1 / 0 / -1).
+- Corrigé : l'état « dégradée » (code 2) apparaissait comme inconnu ; la date de dernière réponse était écrasée par les taux de réussite / d'échec (points d'indicateurs désormais reconnus par leur identifiant).
+
 ### Automates & points allégé
 - En-tête de l'automate sur une ligne : nom, « #id · IP » (description en info-bulle), état « Supervisé / Arrêté » avec ▶/■, menu « ⋯ » (historique, indicateurs BACnet/Ping, redémarrage), bouton « Relire » discret.
 - Sous-onglet « Profil (partagé) » à la place du lien vers le profil et de l'icône de partage.
