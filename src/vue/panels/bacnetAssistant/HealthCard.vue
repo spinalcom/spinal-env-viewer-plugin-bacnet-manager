@@ -28,6 +28,14 @@
             <div class="bxa-small bxa-error" v-if="h.service.error">{{ h.service.error }}</div>
           </td>
         </tr>
+        <tr v-if="access">
+          <td class="bxa-muted">Accès au service</td>
+          <td>
+            <span class="bxa-pill" :class="access.tone">{{ access.label }}</span>
+            <div class="bxa-small bxa-warn" v-if="access.programs.length">sans la clé : {{ access.programs.join(", ") }}</div>
+            <div class="bxa-small bxa-muted">{{ access.help }}</div>
+          </td>
+        </tr>
         <tr v-if="h.service.ok"><td class="bxa-muted">Requêtes BACnet</td><td>{{ sum(h.service.running) }} en cours · {{ sum(h.service.queued) }} en attente</td></tr>
         <tr v-if="h.service.reducedPackets">
           <td class="bxa-muted">Réseau</td>
@@ -46,6 +54,8 @@
 </template>
 
 <script>
+import { serviceAccess } from "./format";
+
 export default {
   name: "HealthCard",
   props: { store: { type: Object, required: true } },
@@ -55,6 +65,9 @@ export default {
     },
     h() {
       return this.health.data;
+    },
+    access() {
+      return serviceAccess(this.h.service);
     },
     supported() {
       return this.store.has("health");

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fmtPoint, fmtValue, unitShort, valueParts, healthOf, ago, sparkPath } from "../../src/vue/panels/bacnetAssistant/format";
+import { panelTitle, fmtPoint, fmtValue, unitShort, valueParts, healthOf, ago, sparkPath } from "../../src/vue/panels/bacnetAssistant/format";
 import { objectType, SENSOR_TYPES, OBJECT_TYPES } from "../../src/vue/panels/bacnetAssistant/bacnetTypes";
 
 test("types BACnet connus et inconnus", () => {
@@ -70,4 +70,10 @@ test("valeur et unité séparées pour l'affichage", () => {
 	assert.equal(valueParts({ typeId: 3, value: 1 }).kind, "on");
 	assert.equal(valueParts({ typeId: 3, value: 0 }).text, "Inactif");
 	assert.equal(valueParts({ typeId: 0, value: "" }).kind, "empty");
+});
+
+test("titre du panneau : organ, puis sous-réseau d'ouverture", () => {
+	assert.equal(panelTitle("", ""), "Assistant d'intégration BACnet");
+	assert.equal(panelTitle("spinal-organ-bacnet"), "Assistant d'intégration BACnet — spinal-organ-bacnet");
+	assert.equal(panelTitle("spinal-organ-bacnet", "Chaufferie"), "Assistant d'intégration BACnet — spinal-organ-bacnet › Chaufferie");
 });

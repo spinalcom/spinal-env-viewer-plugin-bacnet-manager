@@ -227,3 +227,25 @@ export function downloadCsv(filename, rows) {
 		a.remove();
 	}, 0);
 }
+
+/**
+ * Accès au service BACnet (clé partagée) d'après la santé : { label, tone, programs, help } ; null si le service ne répond pas.
+ * Le réglage se fait sur la machine (variable BACNET_SERVICE_AUTH), pas depuis le Studio.
+ */
+export function serviceAccess(service) {
+	if (!service || !service.ok) return null;
+	const view = (label, tone, help, programs = []) => ({ label, tone, help, programs });
+	if (!service.auth) return view("non protégé", "warn", "Ce service ne vérifie pas la clé (version antérieure à la 1.5.0) : tout programme de la machine peut commander les automates.");
+	// un même programme peut être connecté plusieurs fois
+	const programs = Array.from(new Set((service.auth.unauthenticated || []).map(String)));
+	if (service.auth.mode === "required") return view("clé exigée", "ok", "Les programmes sans la clé sont refusés.");
+	if (service.auth.mode === "off") return view("contrôle désactivé", "crit", "Tout programme de la machine peut commander les automates (BACNET_SERVICE_AUTH=off).");
+	if (programs.length) return view(`${programs.length} programme(s) sans la clé`, "warn", "Acceptés pour l'instant. Mettez-les à jour, ou arrêtez-les s'ils sont inconnus, avant d'exiger la clé.", programs);
+	return view("clé vérifiée, non exigée", "warn", "Tous les programmes connectés ont la clé : vous pouvez l'exiger avec BACNET_SERVICE_AUTH=required, pour le service et tous les organs, puis les redémarrer.");
+}
+
+/** titre de la barre du panneau : « Assistant d'intégration BACnet — organ › sous-réseau » */
+export function panelTitle(organName, scopeName) {
+	const where = [organName, scopeName].filter(Boolean).join(" › ");
+	return "Assistant d'intégration BACnet" + (where ? ` — ${where}` : "");
+}

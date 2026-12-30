@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.4.0
+
+### En-tête
+- Le nom de l'organ (et du sous-réseau d'ouverture) passe dans la barre de titre du panneau, ce qui laisse plus de place aux onglets.
+
+### Journal des événements
+- Onglet « Alarmes » : alarmes apparues ou disparues et automates perdus ou revenus, notés par l'organ, avec leur durée. Filtre et export CSV. Demande l'organ 3.9.0.
+
+### Accès au service BACnet
+- Onglet « Organ », santé : mode de la clé partagée, programmes connectés sans la clé, et moment où elle peut être exigée.
+
 ## 2.3.0
 
 ### Variables non créées

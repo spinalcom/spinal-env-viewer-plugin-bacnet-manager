@@ -23,6 +23,7 @@ import { parseRules, serializeRules, RULES_INFO_KEY } from "./supervisionRules";
 import { commFieldOf } from "./format";
 import { UNANSWERED_ATTR, parseUnanswered } from "./unanswered";
 import { COMMAND_LOG_ATTR, TIMED_RELEASES_ATTR, parseList } from "./commandLog";
+import { EVENT_LOG_ATTR } from "./eventLog";
 import { STATE_LABELS_ATTR, parseLabels } from "./pointStatus";
 import { createReadWatch, READ_WATCH, STALL_REASONS } from "./readWatch";
 import { isListenerMonitored } from "../../../js/monitoringActionState";
@@ -84,7 +85,7 @@ export async function readOrgan(organ) {
 			info.features = organFeatures(model);
 			for (const key of model._attribute_names || []) {
 				const v = val(model[key]);
-				if ([UNANSWERED_ATTR, REPORT_ATTR, COMMAND_LOG_ATTR, TIMED_RELEASES_ATTR].includes(key)) continue; // JSON affichés par l'assistant
+				if ([UNANSWERED_ATTR, REPORT_ATTR, COMMAND_LOG_ATTR, TIMED_RELEASES_ATTR, EVENT_LOG_ATTR].includes(key)) continue; // JSON affichés par l'assistant
 				if (v === null || ["string", "number", "boolean"].includes(typeof v)) info.attributes.push({ key, value: v });
 			}
 		}
@@ -134,19 +135,19 @@ export async function watchUnanswered(organ, onChange) {
 }
 
 /**
- * Suit le journal des commandes et les commandes temporaires tenus par l'organ : `onChange({ log, timed })`
+ * Suit les journaux (commandes, événements) et les commandes temporaires tenus par l'organ : `onChange({ log, timed, events })`
  * tout de suite puis à chaque modification ; renvoie la fonction d'arrêt.
  */
 export async function watchCommands(organ, onChange) {
 	const model = organ ? await organ.getElement(true) : null;
 	if (!model) return () => {};
-	const names = [COMMAND_LOG_ATTR, TIMED_RELEASES_ATTR];
+	const names = [COMMAND_LOG_ATTR, TIMED_RELEASES_ATTR, EVENT_LOG_ATTR];
 	let last = null;
 	const read = () => {
 		const json = names.map((n) => (model[n] ? model[n].get() : "[]"));
 		if (last && json.every((v, i) => v === last[i])) return; // autre attribut du modèle modifié
 		last = json;
-		onChange({ log: parseList(json[0]), timed: parseList(json[1]) });
+		onChange({ log: parseList(json[0]), timed: parseList(json[1]), events: parseList(json[2]) });
 	};
 	const process = model.bind(read, false); // aussi appelé quand un attribut du modèle change ou est ajouté
 	read();

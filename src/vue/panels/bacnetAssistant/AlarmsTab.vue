@@ -86,6 +86,8 @@ Onglet « Alarmes » : alarmes actives de tous les automates affichés, d'après
         </table>
       </div>
     </template>
+
+    <event-log-card :store="store" />
   </div>
 </template>
 
@@ -93,12 +95,14 @@ Onglet « Alarmes » : alarmes actives de tous les automates affichés, d'après
 import { downloadCsv } from "./store";
 import { agoSince } from "./format";
 import { alarmTrust } from "./alarms";
+import EventLogCard from "./EventLogCard.vue";
 
 /** au-delà, le chargement des points de tous les automates est demandé par un bouton */
 const AUTO_LOAD_DEVICES = 20;
 
 export default {
   name: "AlarmsTab",
+  components: { EventLogCard },
   props: { store: { type: Object, required: true } },
   data() {
     return { state: this.store.state, filter: "", deviceId: "", withSummary: false, now: Date.now() };
@@ -223,6 +227,8 @@ export default {
 .bxa-alarm-warning .md-icon { margin: 0; color: var(--bxa-warn) !important; }
 .bxa-alarms .bxa-empty .md-icon { font-size: 36px !important; width: 36px; height: 36px; }
 .bxa-alarms .bxa-alarm-name { text-align: left; padding-left: 0; }
-.bxa-alarm-devices { flex: 0 1 auto; }
+.bxa-alarms { overflow-y: auto; }
+.bxa-alarms .bxa-table-wrap { min-height: 130px; }
+.bxa-alarm-devices { flex: 0 1 auto; min-height: 90px; }
 .bxa-table-wrap ~ .bxa-alarm-devices { max-height: 40%; }
 </style>

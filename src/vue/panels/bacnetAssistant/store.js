@@ -12,6 +12,7 @@ import { networksInScope, scopeOf } from "./networkScope";
 import { describeUnanswered, newlyAnswered, withoutAddresses, withWatch } from "./unanswered";
 import { LIVE_DEFAULTS, LIVE_FEATURE, WRITE_CHECK_FEATURE, pickLiveSample, pickCommandSample, summarizeLive, summarizePilot } from "./liveTests";
 import { COMMAND_LOG_FEATURE, TIMED_WRITE_FEATURE, describeLog, logOfPoint, timedOfPoint } from "./commandLog";
+import { EVENT_LOG_FEATURE, describeEvents } from "./eventLog";
 import { POINT_STATUS_FEATURE, STATUS_CHUNK, anomaliesOf, summarizeStatus } from "./pointStatus";
 import { ALARM_CHUNK, ALARM_TYPES, POINT_VALUES_FEATURE, activeAlarms, alarmCoverage, alarmIsOn, alarmSince, isAlarmPoint, isSummaryAlarm, objectLabel } from "./alarms";
 import { savedCollapsed, saveCollapsed } from "./prefs";
@@ -88,6 +89,7 @@ export function createStore() {
 		discoveryPrefill: null, // { entries, at } : adresses à reprendre par l'onglet Découverte
 		writes: [], // journal des écritures de la session
 		commandLog: [], // journal tenu par l'organ (tous les postes), le plus récent en premier
+		events: [], // alarmes et automates perdus, notés par l'organ, le plus récent en premier
 		timed: [], // commandes temporaires en cours : l'organ les relâchera
 		status: {}, // point id -> { flags, reliability, error, at } : état réel, lu à la demande
 		statusReads: {}, // device id -> { running, done, total, at, error }
@@ -193,6 +195,7 @@ export function createStore() {
 				supervision: {},
 				communication: {},
 				commandLog: [],
+				events: [],
 				timed: [],
 				status: {},
 				statusReads: {},
@@ -444,6 +447,9 @@ export function createStore() {
 		},
 		supportsTimedWrite() {
 			return store.has(TIMED_WRITE_FEATURE);
+		},
+		supportsEventLog() {
+			return store.has(EVENT_LOG_FEATURE);
 		},
 		supportsCommandLog() {
 			return store.has(COMMAND_LOG_FEATURE);
@@ -702,11 +708,13 @@ export function createStore() {
 		async watchCommands() {
 			if (unwatchCommands) unwatchCommands();
 			const mine = session;
-			unwatchCommands = await hub.watchCommands(ctx.organ, ({ log, timed }) => {
+			unwatchCommands = await hub.watchCommands(ctx.organ, ({ log, timed, events }) => {
 				if (mine !== session) return;
-				const described = describeLog(log, state.knownDevices.length ? state.knownDevices : state.devices);
+				const devices = state.knownDevices.length ? state.knownDevices : state.devices;
 				const shown = new Set(state.devices.map((d) => Number(d.deviceId)));
-				state.commandLog = Object.freeze(state.scope ? described.filter((e) => shown.has(Number(e.deviceId))) : described);
+				const inScope = (list) => Object.freeze(state.scope ? list.filter((e) => shown.has(Number(e.deviceId))) : list);
+				state.commandLog = inScope(describeLog(log, devices));
+				state.events = inScope(describeEvents(events, devices));
 				state.timed = Object.freeze(timed);
 			});
 		},

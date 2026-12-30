@@ -1,5 +1,6 @@
 /*
  * Alarmes d'un automate, d'après le nom de ses points tout ou rien et leur valeur (sans dépendance au Studio : testable).
+ * Mêmes règles de reconnaissance que l'organ (src/utilities/alarmPoints.ts) : à modifier aux deux endroits.
  * Status_Flags ne suffit pas : beaucoup d'automates laissent « en alarme » à faux sur un objet « Alarm 6:5 … » actif.
  */
 import { objectType } from "./bacnetTypes";

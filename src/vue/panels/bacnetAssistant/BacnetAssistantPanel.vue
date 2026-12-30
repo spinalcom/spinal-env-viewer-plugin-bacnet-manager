@@ -13,9 +13,6 @@ découverte, lecture des objets, supervision et pilotage sont traités par l'org
         </button>
       </nav>
       <span class="bxa-spacer"></span>
-      <span class="bxa-organ" :title="state.organ.id">
-        <md-icon>memory</md-icon>{{ state.organ.name || "—" }}<b v-if="state.scope" title="Assistant ouvert depuis ce sous-réseau : lui seul est affiché. Ouvrez-le depuis l'organ pour voir tous les réseaux.">› {{ state.scope.name }}</b>
-      </span>
       <md-button class="md-icon-button md-dense" title="Recharger depuis le graphe" :disabled="state.loading" @click="reload">
         <md-icon>refresh</md-icon>
       </md-button>
@@ -55,6 +52,9 @@ import OrganTab from "./OrganTab.vue";
 import PointDrawer from "./PointDrawer.vue";
 import ProfileDrawer from "./ProfileDrawer.vue";
 import { savedTab, saveTab } from "./prefs";
+import { panelTitle } from "./format";
+
+const { spinalPanelManagerService } = require("spinal-env-viewer-panel-manager-service");
 
 export default {
   name: "bacnetAssistantPanel",
@@ -68,8 +68,13 @@ export default {
     tab(value) {
       saveTab(value);
     },
+    title: { immediate: true, handler: "showTitle" },
   },
   computed: {
+    /** titre du panneau : l'organ, et le sous-réseau d'ouverture s'il y en a un */
+    title() {
+      return panelTitle(this.state.organ.name, this.state.scope && this.state.scope.name);
+    },
     TABS() {
       const s = this.state;
       // décomptes (nombres) et non les listes de points : lire `s.points` parcourrait tous les points à chaque rendu
@@ -91,6 +96,16 @@ export default {
     },
   },
   methods: {
+    /** le nom de l'organ est dans la barre de titre du panneau : l'en-tête est laissé aux onglets */
+    showTitle(text) {
+      const app = spinalPanelManagerService.panels.bacnetAssistantPanel;
+      if (!app || !app.panel) return;
+      app.panel.setTitle(text);
+      const bar = app.panel.title;
+      if (!bar) return;
+      bar.style.textTransform = "none"; // le Viewer met une majuscule à chaque mot, ce qui déformerait le nom de l'organ
+      bar.title = this.state.scope ? "Assistant ouvert depuis ce sous-réseau : lui seul est affiché. Ouvrez-le depuis l'organ pour voir tous les réseaux." : "";
+    },
     /** appelé par le panel manager à l'ouverture : { graph, context, organ, networkInfo } */
     async opened(params) {
       this.params = params || {};
@@ -181,8 +196,6 @@ export default {
 .bxa-badge { font-size: 11px; padding: 0 6px; border-radius: 9px; background: var(--bxa-hover); }
 .bxa-badge.alert { background: var(--bxa-ok); color: #000; }
 .bxa-badge.alert.crit { background: var(--bxa-crit); color: #fff; }
-.bxa-organ { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--bxa-muted); margin: 0 4px; white-space: nowrap; max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
-.bxa-organ .md-icon { font-size: 16px !important; width: 16px; min-width: 16px; height: 16px; }
 .bxa-body { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
 .bxa-tab { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 10px 12px; gap: 8px; overflow: hidden; }
 .bxa-scroll { overflow: auto; min-height: 0; }

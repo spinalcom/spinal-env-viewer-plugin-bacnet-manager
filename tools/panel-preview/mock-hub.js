@@ -48,8 +48,15 @@ let commandLogEntries = [
 	{ at: Date.now() - 3600e3, action: "write", address: "192.168.10.22", deviceId: 1002, type: 4, instance: 1, value: 1, priority: 10, ok: false, error: "BacnetError - Class:2 - Code:40" },
 ];
 let timedEntries = [];
+const eventEntries = [
+	{ at: Date.now() - 26 * 3600e3, kind: "deviceLost", deviceId: 2001, deviceName: "CHAUD-01", address: "192.168.20.5", error: "ERR_TIMEOUT" },
+	{ at: Date.now() - 25.4 * 3600e3, kind: "deviceBack", deviceId: 2001, deviceName: "CHAUD-01", address: "192.168.20.5", since: Date.now() - 26 * 3600e3 },
+	{ at: Date.now() - 5 * 3600e3, kind: "alarmOn", deviceId: 1001, deviceName: "CTA-01", type: 3, instance: 2, pointName: "Alarme_Gel" },
+	{ at: Date.now() - 4.9 * 3600e3, kind: "alarmOff", deviceId: 1001, deviceName: "CTA-01", type: 3, instance: 2, pointName: "Alarme_Gel", since: Date.now() - 5 * 3600e3 },
+	{ at: Date.now() - 2 * 3600e3, kind: "alarmOn", deviceId: 1001, deviceName: "CTA-01", type: 3, instance: 1, pointName: "Défaut_Filtre" },
+];
 const commandWatchers = [];
-const emitCommands = () => commandWatchers.forEach((cb) => cb(JSON.parse(JSON.stringify({ log: commandLogEntries, timed: timedEntries }))));
+const emitCommands = () => commandWatchers.forEach((cb) => cb(JSON.parse(JSON.stringify({ log: commandLogEntries, timed: timedEntries, events: eventEntries }))));
 const logCommand = (action, device, point, extra) => {
 	commandLogEntries.push({ at: Date.now(), action, address: device.address, deviceId: device.deviceId, type: point.typeId, instance: point.instance, ok: true, user: currentUser(), pointName: point.name, deviceName: device.name, ...extra });
 	emitCommands();
@@ -76,8 +83,8 @@ export async function readHealth() {
 	await wait(500);
 	return {
 		readAt: Date.now(),
-		organ: { version: "3.7.0", node: "v20", uptimeS: 187000, memory: { rssMB: 612, heapMB: 410, heapLimitMB: 4144 } },
-		service: { version: "1.3.0", expectedVersion: "1.4.0", outdated: true, reducedPackets: [{ address: "192.168.10.21", maxBytes: 1024 }], protocol: 2, capabilities: ["pointStatus", "pointValues"], hostedHere: true, ok: true, responseMs: 4, uptimeS: 187000, queued: { interactive: 0, polling: 6, bulk: 2 }, running: [{ name: "readMany" }, { name: "readMany" }] },
+		organ: { version: "3.9.0", node: "v20", uptimeS: 187000, memory: { rssMB: 612, heapMB: 410, heapLimitMB: 4144 } },
+		service: { version: "1.5.0", expectedVersion: "1.5.1", outdated: true, auth: { mode: "warn", unauthenticated: ["ancien-organ", "ancien-organ"] }, reducedPackets: [{ address: "192.168.10.21", maxBytes: 1024 }], protocol: 2, capabilities: ["pointStatus", "pointValues"], hostedHere: true, ok: true, responseMs: 4, uptimeS: 187000, queued: { interactive: 0, polling: 6, bulk: 2 }, running: [{ name: "readMany" }, { name: "readMany" }] },
 		monitoring: { devices: 2, intervals: 3 },
 		objectReads: { waiting: 0, running: 1, locks: 0 },
 		timedReleases: timedEntries.length,
@@ -131,7 +138,7 @@ export const getNode = (id) => ({ id });
 export async function readOrgan() {
 	await wait(300);
 	return {
-		id: "organ-1", name: "spinal-organ-bacnet", type: "BACNET_ORGAN", canRestart: true, features: ["objectReadQueue", "readModes", "heartbeat", "liveRead", "writeCheck", ...(/[?&]old=1/.test(location.search) ? [] : ["pointStatus", "timedWrite", "commandLog", "health", "historyDeadband", "pointValues"])],
+		id: "organ-1", name: "spinal-organ-bacnet", type: "BACNET_ORGAN", canRestart: true, features: ["objectReadQueue", "readModes", "heartbeat", "liveRead", "writeCheck", ...(/[?&]old=1/.test(location.search) ? [] : ["pointStatus", "timedWrite", "commandLog", "health", "historyDeadband", "pointValues", "eventLog"])],
 		attributes: [{ key: "version", value: "3.7.0" }, { key: "restart", value: false }],
 	};
 }
