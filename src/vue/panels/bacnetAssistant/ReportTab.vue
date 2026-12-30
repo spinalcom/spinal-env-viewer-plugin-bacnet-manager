@@ -109,7 +109,7 @@
         <nav class="bxa-filters">
           <button v-for="c in levelChips" :key="c.id" type="button" class="bxa-filter" :class="[c.id, { on: levelFilter === c.id }]" :disabled="!c.count" @click="levelFilter = levelFilter === c.id ? '' : c.id"><b>{{ c.count }}</b> {{ c.label }}</button>
         </nav>
-        <input class="bxa-input bxa-search" type="search" v-model="search" placeholder="Filtrer les constats (automate, texte)…" />
+        <search-box v-model="search" placeholder="Filtrer les constats (automate, texte)…" />
         <span class="bxa-small bxa-muted" v-if="shownFindings.length !== report.findings.length">{{ shownFindings.length }} / {{ report.findings.length }}</span>
       </div>
       <div class="bxa-table-wrap" v-if="view === 'findings'">
@@ -146,16 +146,19 @@
 </template>
 
 <script>
+import SearchBox from "./SearchBox.vue";
+import { matcher, newSearch } from "./search";
 import { objectType, downloadCsv } from "./store";
 import { analyseCommissioning, LEVELS } from "./commissioning";
 const esc = (s) => String(s === undefined || s === null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 
 export default {
   name: "ReportTab",
+  components: { SearchBox },
   props: { store: { type: Object, required: true } },
   data() {
     this.LEVELS = LEVELS;
-    return { state: this.store.state, levelFilter: "", search: "", allChecks: false, view: "findings" };
+    return { state: this.store.state, levelFilter: "", search: newSearch(), allChecks: false, view: "findings" };
   },
   computed: {
     /** état en direct des IP de l'analyse */
@@ -204,8 +207,8 @@ export default {
       ];
     },
     shownFindings() {
-      const q = this.search.trim().toLowerCase();
-      return (this.report ? this.report.findings : []).filter((f) => (!this.levelFilter || f.level === this.levelFilter) && (!q || `${f.device} ${f.message} ${f.action}`.toLowerCase().includes(q)));
+      const match = matcher(this.search);
+      return (this.report ? this.report.findings : []).filter((f) => (!this.levelFilter || f.level === this.levelFilter) && match(f.device, f.message, f.action));
     },
     scoreClass() {
       const s = this.report.score;

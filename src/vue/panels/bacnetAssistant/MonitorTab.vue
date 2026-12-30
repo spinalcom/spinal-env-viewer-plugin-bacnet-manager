@@ -2,7 +2,7 @@
   <div class="bxa-tab">
     <!-- recherche, filtres-compteurs, démarrage groupé -->
     <div class="bxa-toolbar">
-      <input class="bxa-input bxa-search" type="search" v-model="filter" placeholder="Filtrer (automate, réseau, profil)…" />
+      <search-box v-model="filter" placeholder="Filtrer (automate, réseau, profil)…" />
       <nav class="bxa-filters">
         <button v-for="f in filters" :key="f.id" type="button" class="bxa-filter" :class="[f.tone, { on: show === f.id }]" :aria-pressed="String(show === f.id)" @click="show = show === f.id && f.id ? '' : f.id">
           <b>{{ f.count }}</b> {{ f.label }}
@@ -151,6 +151,8 @@
 </template>
 
 <script>
+import SearchBox from "./SearchBox.vue";
+import { matcher, newSearch } from "./search";
 import { commStatus, commHealth, agoSince, COMM_STATUS } from "./store";
 const { spinalPanelManagerService } = require("spinal-env-viewer-panel-manager-service");
 
@@ -164,7 +166,7 @@ const NONE = { profile: "", monitored: false, timeSeries: "none", busy: true, ha
 
 export default {
   name: "MonitorTab",
-  components: { BxaMenu, CommandLogCard },
+  components: { SearchBox, BxaMenu, CommandLogCard },
   props: { store: { type: Object, required: true } },
   data() {
     this.TIME_SERIES = TIME_SERIES;
@@ -175,7 +177,7 @@ export default {
       { kind: "bacnet", title: "Communication BACnet", list: COMM_STATUS.bacnet },
       { kind: "ping", title: "Ping réseau", list: COMM_STATUS.ping },
     ];
-    return { open: {}, state: this.store.state, filter: "", show: "", selected: [], bulkTimeSeries: savedTimeSeries(), loading: false, busy: false };
+    return { open: {}, state: this.store.state, filter: newSearch(), show: "", selected: [], bulkTimeSeries: savedTimeSeries(), loading: false, busy: false };
   },
   watch: {
     bulkTimeSeries(value) {
@@ -190,9 +192,9 @@ export default {
       });
     },
     filtered() {
-      const f = this.filter.toLowerCase();
+      const match = matcher(this.filter);
       return this.rows.filter((r) => {
-        if (f && ![r.d.name, r.d.deviceId, r.d.address, r.d.networkName, r.m.profile].join(" ").toLowerCase().includes(f)) return false;
+        if (!match(r.d.name, r.d.deviceId, r.d.address, r.d.networkName, r.m.profile)) return false;
         if (this.show === "on") return r.m.monitored;
         if (this.show === "off") return !r.m.monitored && !this.noProfile(r);
         if (this.show === "noprofile") return !r.m.profile;

@@ -2,7 +2,7 @@
   <div class="bxa-tab bxa-inventory">
     <!-- automates -->
     <aside class="bxa-card bxa-devlist">
-      <input class="bxa-input" type="search" v-model="deviceFilter" placeholder="Automate (nom, ID, IP)…" />
+      <search-box v-model="deviceFilter" placeholder="Automate (nom, ID, IP)…" />
       <div class="bxa-batch" v-if="summary">
         <div class="bxa-progress"><div :style="{ width: (summary.total ? (100 * summary.done) / summary.total : 0) + '%' }"></div></div>
         <div class="bxa-small">
@@ -136,7 +136,7 @@
       </details>
 
       <div class="bxa-toolbar" v-if="points.length">
-        <input class="bxa-input bxa-search" type="search" v-model="filter" placeholder="Filtrer (nom, objet, groupe)…" />
+        <search-box v-model="filter" placeholder="Filtrer (nom, objet, groupe)…" />
         <select class="bxa-inline" v-model="kind">
           <option value="">Tous types</option>
           <option value="analog">Analogiques</option>
@@ -187,7 +187,7 @@
         :options="supOptions"
         :family-labels="familyLabels"
         :pending="supPending"
-        :reset-key="state.currentDevice + '|' + filter + '|' + kind"
+        :reset-key="state.currentDevice + '|' + filter.regex + filter.text + '|' + kind"
         @open="open"
         @set="setSupervision"
       />
@@ -200,6 +200,8 @@
 </template>
 
 <script>
+import SearchBox from "./SearchBox.vue";
+import { matcher, newSearch } from "./search";
 import { objectType, SENSOR_TYPES, READ_MODES, downloadCsv } from "./store";
 import PointTable from "./PointTable.vue";
 import BxaMenu from "./BxaMenu.vue";
@@ -211,7 +213,7 @@ import { PROFILE_INTERVALS, intervalKey, intervalLabel, usesFamilies } from "./p
 
 export default {
   name: "InventoryTab",
-  components: { PointTable, BxaMenu, ProfileDrawer },
+  components: { SearchBox, PointTable, BxaMenu, ProfileDrawer },
   props: { store: { type: Object, required: true } },
   data() {
     this.SENSOR_TYPES = SENSOR_TYPES;
@@ -219,7 +221,7 @@ export default {
     this.TIME_SERIES = TIME_SERIES;
     this.INDICATORS = INDICATORS;
     this.DEADBAND_HELP = DEADBAND_HELP;
-    return { pane: "points", startTimeSeries: savedTimeSeries(), state: this.store.state, deviceFilter: "", filter: "", kind: "", types: [...SENSOR_TYPES], readMode: "changed", supBusy: false, supPending: {} };
+    return { pane: "points", startTimeSeries: savedTimeSeries(), state: this.store.state, deviceFilter: newSearch(), filter: newSearch(), kind: "", types: [...SENSOR_TYPES], readMode: "changed", supBusy: false, supPending: {} };
   },
   computed: {
     loadProgress() {
@@ -229,12 +231,12 @@ export default {
       return !!this.loadProgress && !this.points.length;
     },
     groups() {
-      const f = this.deviceFilter.toLowerCase();
+      const match = matcher(this.deviceFilter);
       return this.state.networks
         .map((n) => ({
           id: n.id,
           name: n.name,
-          devices: this.state.devices.filter((d) => d.networkId === n.id && (!f || [d.name, d.deviceId, d.address].join(" ").toLowerCase().includes(f))),
+          devices: this.state.devices.filter((d) => d.networkId === n.id && match(d.name, d.deviceId, d.address)),
         }))
         .filter((n) => n.devices.length);
     },
@@ -324,11 +326,11 @@ export default {
       return this.types.map((t) => objectType(t).short).join(", ") || "aucun";
     },
     filtered() {
-      const f = this.filter.toLowerCase();
+      const match = matcher(this.filter);
       const k = this.kind;
       return this.points.filter((p) => {
         const t = objectType(p.typeId);
-        if (f && ![t.short + p.instance, p.name, p.group, p.description].join(" ").toLowerCase().includes(f)) return false;
+        if (!match(t.short + p.instance, p.name, p.group, p.description)) return false;
         if (!k) return true;
         if (k === "cmd") return !!t.cmd;
         if (k === "anomaly") return anomaliesOf(this.state.status[p.id]).length > 0;
@@ -390,7 +392,7 @@ export default {
     },
     /** une recherche en cours montre toujours les automates trouvés, même dans un réseau replié */
     folded(n) {
-      return !this.deviceFilter && !!this.state.collapsed[n.id];
+      return !this.deviceFilter.text && !!this.state.collapsed[n.id];
     },
     unloadedIn(n) {
       return n.devices.filter((d) => this.store.isUnloaded(d.id));

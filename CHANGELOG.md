@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.5.0
+
+### Recherche par expression régulière
+- Bouton « .* » dans tous les champs de recherche de l'assistant et du panneau « Indicator details ». Casse et accents ignorés, en texte comme en regex.
+- La regex est essayée champ par champ : « ^ » et « $ » désignent le début et la fin d'un nom. Une expression invalide est signalée et n'affiche aucune ligne.
+
 ## 2.4.0
 
 ### En-tête

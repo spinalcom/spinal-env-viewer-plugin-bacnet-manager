@@ -102,7 +102,7 @@
                 {{ v.label }} {{ counts[v.id] }}
               </button>
             </span>
-            <input class="bxa-input bxa-search" type="search" v-model="filter" placeholder="Filtrer (nom, IP, ID, constructeur)…" />
+            <search-box v-model="filter" placeholder="Filtrer (nom, IP, ID, constructeur)…" />
           </div>
 
           <div class="bxa-table-wrap">
@@ -153,6 +153,8 @@
 </template>
 
 <script>
+import SearchBox from "./SearchBox.vue";
+import { matcher, newSearch } from "./search";
 import spinalExcelManager from "spinal-env-viewer-plugin-excel-manager-service";
 import { parseTargets, excelToTargetLines, DISCOVER } from "./store";
 import { vendorLabel } from "./vendors";
@@ -169,6 +171,7 @@ function addressKey(address) {
 
 export default {
   name: "DiscoverTab",
+  components: { SearchBox },
   props: { store: { type: Object, required: true } },
   data() {
     this.STATES = DISCOVER;
@@ -196,7 +199,7 @@ export default {
       state: this.store.state,
       form: Object.assign({ name, mode: "broadcast", targets: "", interface: "", port: DEFAULTS.port, apduTimeout: DEFAULTS.apduTimeout, address: "" }, saved),
       restored: !!saved,
-      filter: "",
+      filter: newSearch(),
       view: "all",
       sort: { key: "deviceId", dir: 1 },
       selected: [],
@@ -249,13 +252,13 @@ export default {
       return { all: this.d.devices.length, new: this.d.devices.length - known, known };
     },
     filtered() {
-      const f = this.filter.toLowerCase();
+      const match = matcher(this.filter);
       const { key, dir } = this.sort;
       const value = (x) =>
         key === "deviceId" ? Number(x.deviceId) : key === "address" ? addressKey(x.address) : key === "vendor" ? vendorLabel(x.vendorId).toLowerCase() : String(x.name || "").toLowerCase();
       return this.d.devices
         .filter((x) => this.view === "all" || (this.view === "known") === !!this.known(x))
-        .filter((x) => !f || [x.name, x.address, x.deviceId, x.description, vendorLabel(x.vendorId)].join(" ").toLowerCase().includes(f))
+        .filter((x) => match(x.name, x.address, x.deviceId, x.description, vendorLabel(x.vendorId)))
         .map((x) => ({ x, v: value(x) }))
         .sort((a, b) => (a.v < b.v ? -dir : a.v > b.v ? dir : Number(a.x.deviceId) - Number(b.x.deviceId)))
         .map((e) => e.x);

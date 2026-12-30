@@ -95,9 +95,12 @@
       </div>
 
       <div class="filters">
-        <md-field class="filter-name">
-          <label>Nom du device</label>
+        <md-field class="filter-name" :class="{ 'md-invalid': !!nameError }">
+          <label>{{ filterForm.regex ? "Nom du device (regex)" : "Nom du device" }}</label>
           <md-input v-model="filterForm.name" type="search" aria-label="Filtrer par nom du device"></md-input>
+          <button type="button" class="regex-toggle" :class="{ active: filterForm.regex }" :aria-pressed="String(filterForm.regex)" aria-label="Expression régulière"
+            title="Expression régulière : ^ début, $ fin, | ou, .* n'importe quoi. Casse et accents ignorés." @click="filterForm.regex = !filterForm.regex">.*</button>
+          <span class="md-error" :title="nameError">Expression régulière invalide</span>
         </md-field>
         <md-field class="filter-status">
           <label>Statut BACnet</label>
@@ -182,6 +185,7 @@
 
 <script>
 import debounce from "lodash.debounce";
+import { matcher, searchError } from "./bacnetAssistant/search";
 import { SpinalGraphService } from "spinal-env-viewer-graph-service";
 import { serviceDocumentation } from "spinal-env-viewer-plugin-documentation-service";
 import { spinalServiceTimeseries } from "spinal-env-viewer-plugin-endpoint_chart_viewer/src/timeseriesServiceInstance";
@@ -197,11 +201,13 @@ export default {
       error: null,
       filterForm: {
         name: "",
+        regex: false,
         bacnet: "all",
         ping: "all",
       },
       appliedFilters: {
         name: "",
+        regex: false,
         bacnet: "all",
         ping: "all",
       },
@@ -229,6 +235,10 @@ export default {
       this.debouncedApplyNameFilter(value);
     },
 
+    "filterForm.regex"(value) {
+      this.appliedFilters.regex = value;
+    },
+
     "filterForm.bacnet"(value) {
       this.appliedFilters.bacnet = value;
     },
@@ -243,11 +253,15 @@ export default {
   },
 
   computed: {
+    nameError() {
+      return searchError({ text: this.filterForm.name, regex: this.filterForm.regex });
+    },
+
     filteredDevices() {
-      const nameQuery = this.appliedFilters.name.trim().toLocaleLowerCase();
+      const match = matcher({ text: this.appliedFilters.name, regex: this.appliedFilters.regex });
 
       return this.deviceSummaries.filter((device) => {
-        if (!device.name.toLocaleLowerCase().includes(nameQuery)) return false;
+        if (!match(device.name)) return false;
 
         return ["bacnet", "ping"].every((kind) => {
           const filter = this.appliedFilters[kind];
@@ -370,7 +384,7 @@ export default {
 
     clearFilters() {
       this.debouncedApplyNameFilter.cancel();
-      this.filterForm = { name: "", bacnet: "all", ping: "all" };
+      this.filterForm = { name: "", regex: false, bacnet: "all", ping: "all" };
       this.appliedFilters = { ...this.filterForm };
     },
 
@@ -765,6 +779,25 @@ export default {
 .filters .md-field {
   min-width: 150px;
   margin: 0;
+}
+
+.regex-toggle {
+  flex: 0 0 auto;
+  width: 30px;
+  height: 24px;
+  margin-left: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  font-family: monospace;
+  cursor: pointer;
+}
+
+.regex-toggle.active {
+  border-color: #448aff;
+  background: #448aff;
+  color: #fff;
 }
 
 .filter-name {

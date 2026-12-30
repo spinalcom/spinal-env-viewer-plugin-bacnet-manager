@@ -6,7 +6,7 @@ quand l'une d'elles répond (automate à créer par une découverte).
 <template>
   <div class="bxa-tab bxa-watch">
     <div class="bxa-toolbar">
-      <input class="bxa-input bxa-search" type="search" v-model.trim="filter" placeholder="Filtrer (IP, réseau, nom)…" />
+      <search-box v-model="filter" placeholder="Filtrer (IP, réseau, nom)…" />
       <nav class="bxa-filters">
         <button v-for="f in filters" :key="f.id" type="button" class="bxa-filter" :class="[f.tone, { on: show === f.id }]" :aria-pressed="String(show === f.id)" @click="show = show === f.id && f.id ? '' : f.id">
           <b>{{ f.count }}</b> {{ f.label }}
@@ -17,7 +17,7 @@ quand l'une d'elles répond (automate à créer par une découverte).
         <md-icon>wifi_tethering</md-icon> Préparer leur découverte ({{ answered.length }})
       </md-button>
       <md-button class="md-dense" v-if="unwatched.length" title="L'organ sondera ces IP toutes les 5 min et vous préviendra quand elles répondent" @click="watch(unwatched, true)">
-        <md-icon>hearing</md-icon> Surveiller {{ show || filter ? "les IP affichées" : "tout" }} ({{ unwatched.length }})
+        <md-icon>hearing</md-icon> Surveiller {{ show || filter.text ? "les IP affichées" : "tout" }} ({{ unwatched.length }})
       </md-button>
       <md-button class="md-dense" v-if="watchedShown.length" @click="watch(watchedShown, false)"><md-icon>hearing_disabled</md-icon> Arrêter ({{ watchedShown.length }})</md-button>
       <md-button class="md-dense" v-if="created.length" title="Ces automates sont dans Spinal : retire leurs IP de la liste" @click="forget(created)"><md-icon>delete_sweep</md-icon> Retirer les créées ({{ created.length }})</md-button>
@@ -67,11 +67,14 @@ quand l'une d'elles répond (automate à créer par une découverte).
 </template>
 
 <script>
+import SearchBox from "./SearchBox.vue";
+import { matcher, newSearch } from "./search";
 export default {
   name: "watchTab",
+  components: { SearchBox },
   props: { store: { type: Object, required: true } },
   data() {
-    return { state: this.store.state, filter: "", show: "" };
+    return { state: this.store.state, filter: newSearch(), show: "" };
   },
   computed: {
     all() {
@@ -87,11 +90,10 @@ export default {
       ];
     },
     rows() {
-      const q = this.filter.toLowerCase();
+      const match = matcher(this.filter);
       return this.all.filter((e) => {
         if (this.show === "watched" ? !(e.status === "silent" && e.watched) : this.show && e.status !== this.show) return false;
-        if (!q) return true;
-        return [e.address, e.network, e.deviceId, e.answered && e.answered.name].some((v) => String(v === undefined || v === null ? "" : v).toLowerCase().includes(q));
+        return match(e.address, e.network, e.deviceId, e.answered && e.answered.name);
       });
     },
     unwatched() {

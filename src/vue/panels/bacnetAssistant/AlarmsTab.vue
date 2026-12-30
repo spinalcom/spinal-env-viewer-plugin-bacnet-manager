@@ -5,7 +5,7 @@ Onglet « Alarmes » : alarmes actives de tous les automates affichés, d'après
 <template>
   <div class="bxa-tab bxa-alarms">
     <div class="bxa-toolbar">
-      <input class="bxa-input bxa-search" type="search" v-model.trim="filter" placeholder="Filtrer (alarme, automate)…" />
+      <search-box v-model="filter" placeholder="Filtrer (alarme, automate)…" />
       <select class="bxa-inline" v-model="deviceId" v-if="state.devices.length > 1">
         <option value="">Tous les automates</option>
         <option v-for="d in state.devices" :key="d.id" :value="d.id">{{ d.name || "#" + d.deviceId }}</option>
@@ -92,6 +92,8 @@ Onglet « Alarmes » : alarmes actives de tous les automates affichés, d'après
 </template>
 
 <script>
+import SearchBox from "./SearchBox.vue";
+import { matcher, newSearch } from "./search";
 import { downloadCsv } from "./store";
 import { agoSince } from "./format";
 import { alarmTrust } from "./alarms";
@@ -102,10 +104,10 @@ const AUTO_LOAD_DEVICES = 20;
 
 export default {
   name: "AlarmsTab",
-  components: { EventLogCard },
+  components: { SearchBox, EventLogCard },
   props: { store: { type: Object, required: true } },
   data() {
-    return { state: this.store.state, filter: "", deviceId: "", withSummary: false, now: Date.now() };
+    return { state: this.store.state, filter: newSearch(), deviceId: "", withSummary: false, now: Date.now() };
   },
   computed: {
     alarms() {
@@ -145,8 +147,8 @@ export default {
       return this.alarms.rows.filter((r) => r.repeated).length;
     },
     rows() {
-      const q = this.filter.toLowerCase();
-      return this.alarms.rows.filter((r) => (this.withSummary || !r.repeated) && (!this.deviceId || r.deviceNode === this.deviceId) && (!q || `${r.name} ${r.device} ${r.object}`.toLowerCase().includes(q)));
+      const match = matcher(this.filter);
+      return this.alarms.rows.filter((r) => (this.withSummary || !r.repeated) && (!this.deviceId || r.deviceNode === this.deviceId) && match(r.name, r.device, r.object));
     },
     perDevice() {
       return this.state.devices

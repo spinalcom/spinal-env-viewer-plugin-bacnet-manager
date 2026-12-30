@@ -84,7 +84,7 @@
           <div class="bxa-small bxa-muted" v-if="busy">Enregistrement du profil… {{ done }}/{{ doneTotal }}</div>
           <div class="bxa-small bxa-error" v-if="error">{{ error }}</div>
           <div class="bxa-toolbar bxa-wrap">
-            <input class="bxa-input bxa-search" type="search" v-model="filter" placeholder="Filtrer (nom, objet)…" />
+            <search-box v-model="filter" placeholder="Filtrer (nom, objet)…" />
             <select class="bxa-inline" v-model="typeFilter">
               <option value="">Tous les types</option>
               <option v-for="c in CATEGORIES" :key="c.id" :value="c.id">{{ c.label }}</option>
@@ -174,6 +174,8 @@
 </template>
 
 <script>
+import SearchBox from "./SearchBox.vue";
+import { matcher, newSearch } from "./search";
 import { countByCategory, defaultProfileName, intervalKey, intervalLabel, usesFamilies, NO_FAMILY_INTERVALS, PROFILE_CATEGORIES, PROFILE_INTERVALS, PROFILE_OBJECT_TYPES } from "./profilePlan";
 import { objectType } from "./store";
 import ProfileRow from "./ProfileRow.vue";
@@ -193,7 +195,7 @@ const OTHER = PROFILE_INTERVALS.map((i) => ({ value: intervalKey(i.value), label
 
 export default {
   name: "ProfileDrawer",
-  components: { ProfileRow },
+  components: { SearchBox, ProfileRow },
   props: {
     store: { type: Object, required: true },
     deviceId: { type: String, default: "" },
@@ -217,7 +219,7 @@ export default {
       present: {}, // clés présentes dans le profil cible
       hadFamilies: false, // profil cible avec fréquences par famille (converties point par point)
       appliedFor: null, // profil cible dont l'éditeur affiche les réglages
-      filter: "",
+      filter: newSearch(),
       typeFilter: "",
       stateFilter: "",
       customValue: null,
@@ -265,7 +267,7 @@ export default {
       return Object.freeze(rows);
     },
     shown() {
-      const f = this.filter.toLowerCase();
+      const match = matcher(this.filter);
       const settings = this.settings;
       const selected = this.selected;
       return this.rows.filter(
@@ -273,7 +275,7 @@ export default {
           (!this.typeFilter || r.category === this.typeFilter) &&
           (!this.stateFilter ||
             (this.stateFilter === "sel" ? !!selected[r.key] : (this.stateFilter === "on") === (settings[r.key] !== "0"))) &&
-          (!f || r.name.toLowerCase().includes(f) || `${r.short}${r.instance}`.toLowerCase().includes(f)),
+          match(r.name, `${r.short}${r.instance}`),
       );
     },
     /** lignes visibles (et une marge) ; espaces vides au-dessus et au-dessous pour garder la hauteur de défilement */
@@ -537,7 +539,7 @@ export default {
       return JSON.stringify([this.target, this.rows.map((r) => this.settings[r.key])]);
     },
     async init() {
-      Object.assign(this, { shareOpen: false, loading: true, appliedFor: "", profiles: [], linkedId: "", target: "", name: defaultProfileName(this.device), result: null, error: "", busy: false, done: 0, filter: "", selected: {}, lastIndex: -1 });
+      Object.assign(this, { shareOpen: false, loading: true, appliedFor: "", profiles: [], linkedId: "", target: "", name: defaultProfileName(this.device), result: null, error: "", busy: false, done: 0, filter: newSearch(), selected: {}, lastIndex: -1 });
       const id = this.deviceId;
       if (!id) return;
       try {

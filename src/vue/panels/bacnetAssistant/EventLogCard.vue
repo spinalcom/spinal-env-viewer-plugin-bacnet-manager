@@ -7,7 +7,7 @@
     </summary>
     <template v-if="open">
       <div class="bxa-toolbar bxa-mt">
-        <input class="bxa-input bxa-search" type="search" v-model="search" placeholder="Filtrer (automate, alarme, objet)…" />
+        <search-box v-model="search" placeholder="Filtrer (automate, alarme, objet)…" />
         <select class="bxa-inline" v-model="group">
           <option value="">Tous les événements</option>
           <option value="alarm">Alarmes</option>
@@ -36,14 +36,17 @@
 </template>
 
 <script>
+import SearchBox from "./SearchBox.vue";
+import { matcher, newSearch } from "./search";
 import { downloadCsv } from "./store";
 import { agoSince } from "./format";
 
 export default {
   name: "EventLogCard",
+  components: { SearchBox },
   props: { store: { type: Object, required: true } },
   data() {
-    return { state: this.store.state, open: false, search: "", group: "" };
+    return { state: this.store.state, open: false, search: newSearch(), group: "" };
   },
   computed: {
     supported() {
@@ -53,8 +56,8 @@ export default {
       return this.state.events;
     },
     shown() {
-      const q = this.search.trim().toLowerCase();
-      return this.rows.filter((e) => (!this.group || e.group === this.group) && (!q || [e.device, e.deviceId, e.point, e.object, e.label].join(" ").toLowerCase().includes(q)));
+      const match = matcher(this.search);
+      return this.rows.filter((e) => (!this.group || e.group === this.group) && match(e.device, e.deviceId, e.point, e.object, e.label));
     },
   },
   methods: {

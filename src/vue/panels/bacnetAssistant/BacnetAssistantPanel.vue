@@ -176,7 +176,6 @@ export default {
 .bxa select option { background: #2b2b2b; color: #fff; }
 .bxa-input:focus, .bxa select:focus, .bxa textarea:focus { outline: 1px solid var(--bxa-accent); }
 .bxa .bxa-inline { width: auto; }
-.bxa .bxa-search { width: auto; }
 .bxa details summary { cursor: pointer; margin: 6px 0; color: var(--bxa-muted); }
 .bxa-check { display: flex; gap: 6px; align-items: center; margin: 4px 0; color: var(--bxa-muted); cursor: pointer; }
 .bxa-two { display: grid; grid-template-columns: 1fr 1fr; gap: 0 8px; }
@@ -208,7 +207,6 @@ export default {
 .bxa-split .bxa-split-more:hover, .bxa-split .bxa-split-more[aria-expanded="true"] { background: #5c9aff; }
 .bxa-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: 0 0 auto; }
 .bxa-toolbar .md-button { margin: 0; }
-.bxa-toolbar .bxa-search { flex: 1; min-width: 160px; width: auto; }
 .bxa-selbar { padding: 4px 8px; border: 1px solid var(--bxa-line); border-radius: 6px; }
 
 /* tableaux */

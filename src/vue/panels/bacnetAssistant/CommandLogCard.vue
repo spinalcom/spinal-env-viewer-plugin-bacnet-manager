@@ -7,7 +7,7 @@
     </summary>
     <template v-if="open">
       <div class="bxa-toolbar bxa-mt">
-        <input class="bxa-input bxa-search" type="search" v-model="search" placeholder="Filtrer (automate, objet, point, utilisateur)…" />
+        <search-box v-model="search" placeholder="Filtrer (automate, objet, point, utilisateur)…" />
         <label class="bxa-opt"><input type="checkbox" v-model="failedOnly" /> échecs seulement</label>
         <md-button class="md-icon-button md-dense" title="Exporter le journal affiché en CSV" :disabled="!shown.length" @click="exportCsv"><md-icon>file_download</md-icon></md-button>
       </div>
@@ -35,13 +35,16 @@
 </template>
 
 <script>
+import SearchBox from "./SearchBox.vue";
+import { matcher, newSearch } from "./search";
 import { downloadCsv } from "./store";
 
 export default {
   name: "CommandLogCard",
+  components: { SearchBox },
   props: { store: { type: Object, required: true } },
   data() {
-    return { state: this.store.state, open: false, search: "", failedOnly: false };
+    return { state: this.store.state, open: false, search: newSearch(), failedOnly: false };
   },
   computed: {
     persistent() {
@@ -56,8 +59,8 @@ export default {
       }));
     },
     shown() {
-      const q = this.search.trim().toLowerCase();
-      return this.rows.filter((e) => (!this.failedOnly || !e.ok) && (!q || [e.device, e.deviceId, e.object, e.point, e.user || "système externe", e.action].join(" ").toLowerCase().includes(q)));
+      const match = matcher(this.search);
+      return this.rows.filter((e) => (!this.failedOnly || !e.ok) && match(e.device, e.deviceId, e.object, e.point, e.user || "système externe", e.action));
     },
   },
   methods: {
