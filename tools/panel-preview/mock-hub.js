@@ -23,7 +23,7 @@ const devices = [
 const points = {
 	"dev-1": [
 		[0, 1, "T_Soufflage", "degrees celsius", 18.4], [0, 2, "T_Reprise", "degrees celsius", 21.2], [0, 3, "HR_Reprise", "percent relative humidity", 46],
-		[1, 1, "Vanne_Chaud", "percent", 35], [2, 1, "Consigne_T", "degrees celsius", 19], [3, 1, "Défaut_Filtre", "", 0],
+		[1, 1, "Vanne_Chaud", "percent", 35], [2, 1, "Consigne_T", "degrees celsius", 19], [3, 1, "Défaut_Filtre", "", 1], [3, 2, "Alarme_Gel", "", 0],
 		[4, 1, "Marche_Ventil", "", 1], [5, 1, "Mode_Eco", "", 0], [19, 1, "Mode_Fonct", "", 2], [0, 4, "CO2_Reprise", "parts per million", ""],
 	],
 	"dev-2": [[0, 1, "T_Soufflage", "degrees celsius", 17.9], [4, 1, "Marche_Ventil", "", 0], [2, 1, "Consigne_T", "degrees celsius", 20]],
@@ -59,10 +59,10 @@ export async function watchCommands(organ, onChange) {
 	emitCommands();
 	return () => commandWatchers.splice(commandWatchers.indexOf(onChange), 1);
 }
-export async function readPointStatus(organ, device, pts, { texts } = {}) {
+export async function readPointStatus(organ, device, pts, { texts, values: withValues } = {}) {
 	await wait(400);
 	if (device.deviceId === 1003) throw new Error("BacnetError - timeout");
-	return pts.map((p) => ({ flags: { inAlarm: false, fault: false, overridden: false, outOfService: false, ...(flagsOf[p.id] || {}) }, reliability: reliabilityOf[p.id] || 0, labels: texts ? labelsOf[p.id] : undefined }));
+	return pts.map((p) => ({ flags: { inAlarm: false, fault: false, overridden: false, outOfService: false, ...(flagsOf[p.id] || {}) }, reliability: reliabilityOf[p.id] || 0, labels: texts ? labelsOf[p.id] : undefined, value: withValues ? values[p.id] : undefined }));
 }
 export function saveStateLabels() {}
 export async function timedWrite(organ, device, point, value, priority, durationS) {
@@ -76,8 +76,8 @@ export async function readHealth() {
 	await wait(500);
 	return {
 		readAt: Date.now(),
-		organ: { version: "3.6.0", node: "v20", uptimeS: 187000, memory: { rssMB: 612, heapMB: 410, heapLimitMB: 4144 } },
-		service: { version: "2.4.0", protocol: 2, capabilities: ["pointStatus"], hostedHere: true, ok: true, responseMs: 4, uptimeS: 187000, queued: { interactive: 0, polling: 6, bulk: 2 }, running: [{ name: "readMany" }, { name: "readMany" }] },
+		organ: { version: "3.7.0", node: "v20", uptimeS: 187000, memory: { rssMB: 612, heapMB: 410, heapLimitMB: 4144 } },
+		service: { version: "1.3.0", expectedVersion: "1.4.0", outdated: true, reducedPackets: [{ address: "192.168.10.21", maxBytes: 1024 }], protocol: 2, capabilities: ["pointStatus", "pointValues"], hostedHere: true, ok: true, responseMs: 4, uptimeS: 187000, queued: { interactive: 0, polling: 6, bulk: 2 }, running: [{ name: "readMany" }, { name: "readMany" }] },
 		monitoring: { devices: 2, intervals: 3 },
 		objectReads: { waiting: 0, running: 1, locks: 0 },
 		timedReleases: timedEntries.length,
@@ -131,8 +131,8 @@ export const getNode = (id) => ({ id });
 export async function readOrgan() {
 	await wait(300);
 	return {
-		id: "organ-1", name: "spinal-organ-bacnet", type: "BACNET_ORGAN", canRestart: true, features: ["objectReadQueue", "readModes", "heartbeat", "liveRead", "writeCheck", ...(/[?&]old=1/.test(location.search) ? [] : ["pointStatus", "timedWrite", "commandLog", "health", "historyDeadband"])],
-		attributes: [{ key: "version", value: "3.6.0" }, { key: "restart", value: false }],
+		id: "organ-1", name: "spinal-organ-bacnet", type: "BACNET_ORGAN", canRestart: true, features: ["objectReadQueue", "readModes", "heartbeat", "liveRead", "writeCheck", ...(/[?&]old=1/.test(location.search) ? [] : ["pointStatus", "timedWrite", "commandLog", "health", "historyDeadband", "pointValues"])],
+		attributes: [{ key: "version", value: "3.7.0" }, { key: "restart", value: false }],
 	};
 }
 export async function restartOrgan() {}
@@ -548,6 +548,7 @@ export async function saveProfile(ctx, device, { profileId, name, plan, entries,
 export async function loadHistory(pointId, hours = 24) {
 	await wait(300);
 	const now = Date.now();
+	if (/-3-\d+$/.test(pointId)) return Array.from({ length: 180 }, (_, i) => ({ t: now - (180 - i) * 60000, v: i > 100 ? 1 : 0 }));
 	const flat = String(pointId).length % 2 === 0;
 	return Array.from({ length: 180 }, (_, i) => ({ t: now - (180 - i) * 60000, v: flat ? 0.1 : 20 + Math.sin(i / 15) * 2 }));
 }

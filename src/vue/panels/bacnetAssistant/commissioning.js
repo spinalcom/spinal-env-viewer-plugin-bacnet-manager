@@ -8,6 +8,7 @@
 import { objectType } from "./bacnetTypes";
 import { commHealth, commStatus, unitShort } from "./format";
 import { liveHealth, SLOW_MS } from "./liveTests";
+import { activeAlarms, objectLabel } from "./alarms";
 import { STATUS_FLAGS } from "./pointStatus";
 
 const WORST = { crit: 3, warn: 2, ok: 1, unknown: 0 };
@@ -77,12 +78,12 @@ const label = (d) => (d ? `${d.name || "(sans nom)"}${d.deviceId !== "" && d.dev
 /**
  * `tests` (analyse complète) : { [id du nœud automate]: { live, pilot } }, synthèses de liveTests.js.
  */
-export function analyseCommissioning({ devices = [], allDevices = devices, points = {}, monitoring = {}, communication = {}, writes = [], unanswered = [], tests = {}, networkName = "", fmtDate = (t) => new Date(t).toLocaleString("fr-FR") }) {
+export function analyseCommissioning({ devices = [], allDevices = devices, points = {}, monitoring = {}, communication = {}, writes = [], unanswered = [], tests = {}, reducedPackets = [], networkName = "", fmtDate = (t) => new Date(t).toLocaleString("fr-FR") }) {
 	const perDevice = [];
 	const findings = [];
 	const add = (level, d, message, action = "", extra = {}) =>
 		findings.push(Object.assign({ level, device: label(d), deviceId: d ? d.deviceId : "", nodeId: d && d.id ? d.id : "", message, action }, extra));
-	const s = { devices: devices.length, devicesWithPoints: 0, points: 0, pointsWithValue: 0, suspicious: 0, monitored: 0, withProfile: 0, commKo: 0, commWarn: 0, commOk: 0, commKnown: 0, identOk: 0, cmdDevices: 0, cmdTested: 0 };
+	const s = { devices: devices.length, devicesWithPoints: 0, points: 0, pointsWithValue: 0, suspicious: 0, alarms: 0, monitored: 0, withProfile: 0, commKo: 0, commWarn: 0, commOk: 0, commKnown: 0, identOk: 0, cmdDevices: 0, cmdTested: 0 };
 
 	const byId = new Map();
 	const byName = new Map();
@@ -182,6 +183,19 @@ export function analyseCommissioning({ devices = [], allDevices = devices, point
 				add("warn", d, `${rows.length} point(s) ${rows.length > 1 ? flag.plural : flag.label} : ${sample}${rows.length > 3 ? ", …" : ""}`, STATUS_ACTIONS[flag.id], rows.length === 1 ? { pointId: rows[0].pointId } : {});
 			}
 		}
+
+		// alarmes actives d'après leur valeur, sans celles déjà signalées par Status_Flags
+		const flagged = new Set(((t.status && t.status.rows) || []).filter((r) => r.flags.includes("inAlarm")).map((r) => r.pointId));
+		const alarms = activeAlarms(pts);
+		s.alarms += alarms.length;
+		const unflagged = alarms.filter((p) => !flagged.has(p.id));
+		if (unflagged.length) {
+			const sample = unflagged.slice(0, 3).map((p) => `${objectLabel(p)} ${p.name || ""}`.trim()).join(", ");
+			add("warn", d, `${unflagged.length} alarme(s) active(s) : ${sample}${unflagged.length > 3 ? ", …" : ""}`, "Traiter l'alarme sur l'automate (liste complète : onglet Alarmes)", unflagged.length === 1 ? { pointId: unflagged[0].id } : {});
+		}
+
+		// grandes réponses perdues par le réseau (vu par le service BACnet)
+		if (d.address && reducedPackets.some((r) => r.address === d.address)) add("warn", d, "Le réseau perd les grandes réponses de l'automate : il est lu en paquets de 1024 octets", "Vérifier la taille des paquets (MTU) du VPN ou du routeur entre l'organ et l'automate");
 
 		// test d'écriture non intrusif
 		if (t.pilot && t.pilot.total) {
@@ -297,6 +311,7 @@ export function analyseCommissioning({ devices = [], allDevices = devices, point
 			{ ok: s.devices > 0 && s.devicesWithPoints === s.devices, label: "Tous les automates inventoriés" },
 			{ ok: s.points > 0 && s.pointsWithValue === s.points, label: "Tous les points ont une valeur" },
 			{ ok: s.points > 0 && s.suspicious === 0, label: "Aucune valeur suspecte (défaut capteur, hors plage)" },
+			{ ok: s.points > 0 && s.alarms === 0, label: "Aucune alarme active" },
 			{ ok: s.devices > 0 && s.withProfile === s.devices, label: "Profils de supervision liés" },
 			{ ok: s.devices > 0 && s.monitored === s.devices, label: "Supervision démarrée partout" },
 			{ ok: s.commKnown > 0 && s.commKo === 0, label: "Communication OK (indicateurs de l'organ)" },

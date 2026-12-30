@@ -587,13 +587,14 @@ export function writeCheck(organ, device, points) {
 /* ------------------------------------ état réel, commande temporaire, santé */
 
 /**
- * État réel de points d'un automate (Status_Flags, Reliability) et, avec `texts`, leurs libellés d'états.
+ * État réel de points d'un automate (Status_Flags, Reliability) et, avec `texts`, leurs libellés d'états ;
+ * avec `values`, leur valeur relue sur l'automate (`value`).
  * Renvoie un résultat { flags, reliability, labels, error } par point, dans l'ordre.
  */
-export async function readPointStatus(organ, device, points, { texts = false } = {}) {
+export async function readPointStatus(organ, device, points, { texts = false, values = false } = {}) {
 	const { address, SADR, deviceId } = objectRef(device, points[0]);
 	const objects = points.map((p) => ({ type: Number(p.typeId), instance: Number(p.instance) }));
-	const result = await submitPilotWithResult(organ, { read: { kind: "pointStatus", address, SADR, deviceId, objects, texts } }, null, { timeoutMs: 30000 + points.length * 1000 });
+	const result = await submitPilotWithResult(organ, { read: { kind: "pointStatus", address, SADR, deviceId, objects, texts, values } }, null, { timeoutMs: 30000 + points.length * 1000 });
 	const byKey = new Map(result.points.map((r) => [`${r.type}_${r.instance}`, r]));
 	return points.map((p) => byKey.get(`${Number(p.typeId)}_${Number(p.instance)}`) || { error: "non lu" });
 }

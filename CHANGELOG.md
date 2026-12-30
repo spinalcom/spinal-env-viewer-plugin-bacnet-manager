@@ -1,6 +1,19 @@
 # Changelog
 
-## Non publié
+## 2.2.0
+
+### Onglet Alarmes
+- Alarmes actives de tous les automates, avec l'heure d'apparition d'après l'historique du Hub (sinon la date du constat). Reconnues par le nom et la valeur des points tout ou rien, même quand l'automate ne lève pas « en alarme » (Status_Flags).
+- « Relire sur les automates » : l'organ relit valeur et état de toutes les alarmes, en lecture seule (organ 3.7.0 et service 1.4.0). Les alarmes de synthèse sont masquées quand l'alarme détaillée est affichée. Export CSV.
+
+### Profil type
+- CTA Swegon GOLD : bouton « Modèle CTA Swegon GOLD » dans l'éditeur de profil, qui propose une fréquence par point d'après son nom.
+
+### Réseau et versions
+- Santé : automates dont le réseau perd les grandes réponses (lus en paquets de 1024 octets), et service BACnet plus ancien que la version attendue par l'organ.
+- Commissioning : constats pour les alarmes actives et pour les grandes réponses perdues ; point de contrôle « Aucune alarme active ».
+
+## 2.1.0
 
 ### État réel des points
 - Fiche d'un point : en alarme, en défaut (avec la raison), forcé localement, hors service, lu sur l'automate à l'ouverture.

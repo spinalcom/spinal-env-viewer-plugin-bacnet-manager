@@ -11,6 +11,7 @@ const VENDORS = {
   28: "KMC Controls",
   35: "Reliable Controls",
   36: "Tridium",
+  300: "Swegon",
 };
 
 /** nom du constructeur, ou "" s'il n'est pas dans la liste */

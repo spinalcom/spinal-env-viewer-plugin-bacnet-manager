@@ -24,10 +24,19 @@
           <td>
             <span class="bxa-pill" :class="h.service.ok ? 'ok' : 'crit'">{{ h.service.ok ? `répond en ${h.service.responseMs} ms` : "ne répond pas" }}</span>
             <div class="bxa-small bxa-muted">version {{ h.service.version || "inconnue" }}{{ h.service.uptimeS !== undefined ? " · démarré depuis " + duration(h.service.uptimeS) : "" }} · {{ h.service.hostedHere ? "hébergé par cet organ" : "hébergé par un autre programme" }}</div>
+            <div class="bxa-small bxa-warn" v-if="h.service.outdated">plus ancien que la version attendue par l'organ ({{ h.service.expectedVersion }}) : mettez à jour spinal-bacnet-service puis redémarrez</div>
             <div class="bxa-small bxa-error" v-if="h.service.error">{{ h.service.error }}</div>
           </td>
         </tr>
         <tr v-if="h.service.ok"><td class="bxa-muted">Requêtes BACnet</td><td>{{ sum(h.service.running) }} en cours · {{ sum(h.service.queued) }} en attente</td></tr>
+        <tr v-if="h.service.reducedPackets">
+          <td class="bxa-muted">Réseau</td>
+          <td v-if="!h.service.reducedPackets.length"><span class="bxa-pill ok">aucune grande réponse perdue</span></td>
+          <td v-else>
+            <span class="bxa-pill warn">grandes réponses perdues : {{ h.service.reducedPackets.length }} automate(s)</span>
+            <div class="bxa-small bxa-muted" :title="h.service.reducedPackets.map((r) => r.address).join(', ')">Lus en paquets de 1024 octets. Vérifiez la taille des paquets (MTU) du VPN ou du routeur : {{ h.service.reducedPackets.slice(0, 4).map((r) => r.address).join(", ") }}{{ h.service.reducedPackets.length > 4 ? "…" : "" }}</div>
+          </td>
+        </tr>
         <tr><td class="bxa-muted">Supervision</td><td>{{ h.monitoring.devices }} automate(s) · {{ h.monitoring.intervals }} fréquence(s) de lecture</td></tr>
         <tr><td class="bxa-muted">Lecture d'objets</td><td>{{ h.objectReads.running }} en cours · {{ h.objectReads.waiting }} en file</td></tr>
         <tr><td class="bxa-muted">Temporaires</td><td>{{ h.timedReleases }} commande(s) à relâcher</td></tr>

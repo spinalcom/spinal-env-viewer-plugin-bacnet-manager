@@ -108,6 +108,7 @@
               <option v-for="o in OTHER" :key="o.value" :value="o.value">{{ o.label }}</option>
             </select>
             <button class="bxa-chip" :disabled="busy || !targetKeys.length || !rules.length" :title="rules.length ? 'Fréquences données par les règles de supervision du site (onglet Organ)' : 'Aucune règle de supervision : définissez-les dans l\'onglet Organ'" @click="applyRules">Règles du site</button>
+            <button v-if="template" class="bxa-chip" :disabled="busy || !targetKeys.length" :title="template.help" @click="applyTemplate">Modèle {{ template.label }}</button>
             <span class="bxa-custom">
               <input class="bxa-input" type="number" min="1" step="1" v-model.number="customValue" :disabled="busy || !targetKeys.length" placeholder="ex. 45" @keyup.enter="applyCustom" />
               <select class="bxa-inline" v-model="customUnit" :disabled="busy || !targetKeys.length">
@@ -177,6 +178,7 @@ import { countByCategory, defaultProfileName, intervalKey, intervalLabel, usesFa
 import { objectType } from "./store";
 import ProfileRow from "./ProfileRow.vue";
 import { ruleIntervalFor } from "./supervisionRules";
+import { templateFor, templateIntervalFor } from "./profileTemplates";
 import { savedTimeSeries, timeSeriesLabel } from "./prefs";
 
 const ROW_H = 30; // hauteur fixe d'une ligne (px) : seules les lignes visibles sont dessinées
@@ -357,6 +359,10 @@ export default {
     identical() {
       return this.store.identicalDevices(this.deviceId);
     },
+    /** modèle de fréquences pour cette famille d'automates */
+    template() {
+      return templateFor(this.device, this.points);
+    },
     twinsPreview() {
       const names = this.identical.map((d) => d.name || "#" + d.deviceId);
       return names.slice(0, 4).join(", ") + (names.length > 4 ? ` +${names.length - 4}` : "");
@@ -467,12 +473,17 @@ export default {
     },
     /** fréquences des règles du site pour les points visés (sélection, sinon points affichés) */
     applyRules() {
-      if (!this.rules.length) return;
+      if (this.rules.length) this.applyByName((r) => ruleIntervalFor(this.rules, r));
+    },
+    applyTemplate() {
+      this.applyByName((r) => templateIntervalFor(this.template, r));
+    },
+    applyByName(intervalFor) {
       const byKey = new Map(this.rows.map((r) => [r.key, r]));
       const next = Object.assign({}, this.settings);
       for (const k of this.targetKeys) {
         const r = byKey.get(k);
-        if (r) next[k] = ruleIntervalFor(this.rules, r);
+        if (r) next[k] = intervalFor(r);
       }
       this.settings = next;
     },

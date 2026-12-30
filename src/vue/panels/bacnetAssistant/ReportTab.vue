@@ -236,6 +236,7 @@ export default {
         r.progress = 80 - testsShare;
         r.progressLabel = "Communication…";
         await store.run(() => store.loadCommunication());
+        if (store.has("health")) await store.loadHealth(); // grandes réponses perdues par le réseau
         r.progress = 100 - testsShare;
         r.tests = live || pilot ? await store.runDeviceTests(devices, r.options, (f, label) => Object.assign(r, { progress: 100 - testsShare + f * testsShare, progressLabel: label || r.progressLabel })) : {};
         r.progress = 100;
@@ -270,6 +271,7 @@ export default {
         writes: this.state.writes,
         unanswered: this.store.unansweredList(),
         tests: this.state.report.tests || {},
+        reducedPackets: ((this.state.health.data || {}).service || {}).reducedPackets || [],
         networkName: scope ? (this.state.networks.find((n) => n.id === scope) || {}).name : "",
         fmtDate: this.fmtDate,
       });

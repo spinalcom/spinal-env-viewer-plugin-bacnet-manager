@@ -12,6 +12,7 @@ import { describeUnanswered, newlyAnswered, withoutAddresses, withWatch } from "
 import { LIVE_DEFAULTS, LIVE_FEATURE, WRITE_CHECK_FEATURE, pickLiveSample, pickCommandSample, summarizeLive, summarizePilot } from "./liveTests";
 import { COMMAND_LOG_FEATURE, TIMED_WRITE_FEATURE, describeLog, logOfPoint, timedOfPoint } from "./commandLog";
 import { POINT_STATUS_FEATURE, STATUS_CHUNK, anomaliesOf, summarizeStatus } from "./pointStatus";
+import { ALARM_CHUNK, POINT_VALUES_FEATURE, activeAlarms, alarmIsOn, alarmSince, isAlarmPoint, isSummaryAlarm, objectLabel } from "./alarms";
 import { savedCollapsed, saveCollapsed } from "./prefs";
 import { objectType, SENSOR_TYPES, explainPropertyError } from "./bacnetTypes";
 
@@ -25,6 +26,11 @@ const FLASH_WINDOW = 1000; // ms
 const FLASH_MAX = 30; // valeurs qui clignotent au plus par fenêtre
 
 const DISCOVER = hub.DISCOVER_STATES;
+
+/* début d'une alarme : recherché dans l'historique du Hub */
+const ALARM_HISTORY_HOURS = 30 * 24;
+const ALARM_HISTORY_MAX = 100; // alarmes dont on cherche le début, au plus
+const newAlarms = () => ({ loaded: false, busy: false, progress: 0, label: "", rows: [], devices: {} });
 
 /** modes de « tout lire » (organs récents) */
 /** état initial de l'analyse de commissioning (onglet Commissioning) */
@@ -46,6 +52,9 @@ function newReport() {
 }
 
 export const READ_MODES = hub.READ_MODES || { changed: "Nouveaux et modifiés", missing: "Sans points uniquement", force: "Tous (forcer)" };
+
+/** dernière relecture d'un automate, gardée quand la liste des alarmes est rechargée */
+const pickRead = (d) => (d ? { at: d.at, error: d.error } : {});
 
 export function createStore() {
 	const state = Vue.observable({
@@ -82,6 +91,8 @@ export function createStore() {
 		status: {}, // point id -> { flags, reliability, error, at } : état réel, lu à la demande
 		statusReads: {}, // device id -> { running, done, total, at, error }
 		health: { loading: false, data: null, error: "" },
+		// alarmes actives : rows triées, devices : { [id automate]: { total, at (relues sur l'automate), error } }
+		alarms: newAlarms(),
 		drawer: null, // point id
 		profileFor: "", // automate dont l'éditeur de profil est ouvert
 		toast: null,
@@ -95,6 +106,10 @@ export function createStore() {
 	let pointIndex = new Map(); // point id -> { point, deviceId } (non réactif)
 	let unwatchUnanswered = null;
 	let unwatchCommands = null;
+	let unwatchAlarms = [];
+	let alarmPoints = new Map(); // id automate -> points d'alarme (non réactif)
+	let alarmStarts = new Map(); // point id -> { since, exact, seenAt } des alarmes actives
+	let alarmTimer = null;
 	let allUnanswered = []; // liste complète de l'organ (state.unanswered : seulement le sous-réseau ouvert)
 	let readQueue = Promise.resolve();
 	let session = 0; // incrémenté à chaque ouverture : les suivis d'une session précédente n'écrivent plus dans l'état
@@ -180,6 +195,7 @@ export function createStore() {
 				status: {},
 				statusReads: {},
 				health: { loading: false, data: null, error: "" },
+				alarms: newAlarms(),
 				drawer: null,
 				profileFor: "",
 			});
@@ -421,6 +437,9 @@ export function createStore() {
 		supportsPointStatus() {
 			return store.has(POINT_STATUS_FEATURE);
 		},
+		supportsPointValues() {
+			return store.has(POINT_VALUES_FEATURE);
+		},
 		supportsTimedWrite() {
 			return store.has(TIMED_WRITE_FEATURE);
 		},
@@ -493,6 +512,168 @@ export function createStore() {
 
 		anomalies(pointId) {
 			return anomaliesOf(state.status[pointId]);
+		},
+
+		/* ----------------------------------------------------- alarmes actives */
+		/** cherche les points d'alarme de tous les automates affichés et suit leur valeur dans le graphe */
+		async loadAlarms() {
+			if (state.alarms.busy) return;
+			const mine = session;
+			Object.assign(state.alarms, { busy: true, progress: 0, label: "Chargement des points…" });
+			try {
+				await store.loadAllPoints((done, total) => mine === session && (state.alarms.progress = (100 * done) / total));
+				if (mine !== session) return;
+				await store.loadMonitoring();
+				if (mine !== session) return;
+				store._stopAlarmWatch();
+				const devices = {};
+				for (const d of state.devices) {
+					const points = (state.points[d.id] || []).filter(isAlarmPoint);
+					alarmPoints.set(d.id, points);
+					devices[d.id] = { total: points.length, at: 0, error: "", ...pickRead(state.alarms.devices[d.id]) };
+					for (const p of points) {
+						unwatchAlarms.push(
+							hub.watchPoint(p.id, (value) => {
+								if (mine !== session) return;
+								const was = alarmIsOn(p);
+								p.value = value;
+								if (was === alarmIsOn(p)) return;
+								// apparue pendant que l'assistant est ouvert : heure connue
+								if (alarmIsOn(p)) alarmStarts.set(p.id, { since: Date.now(), exact: true, seenAt: Date.now() });
+								store._refreshAlarmsSoon();
+							}),
+						);
+					}
+				}
+				state.alarms.devices = devices;
+				state.alarms.loaded = true;
+				store._refreshAlarmRows();
+			} catch (e) {
+				console.error(e);
+				if (mine === session) store.notify(`Alarmes non chargées : ${e.message || e}`, true);
+			} finally {
+				if (mine === session) state.alarms.busy = false;
+			}
+		},
+
+		/** relit la valeur et l'état des points d'alarme sur les automates, via l'organ (lecture seule) */
+		async readAlarms() {
+			if (state.alarms.busy || !state.alarms.loaded || !store.supportsPointValues()) return;
+			const mine = session;
+			Object.assign(state.alarms, { busy: true, progress: 0 });
+			const devices = state.devices.filter((d) => (alarmPoints.get(d.id) || []).length);
+			const total = devices.reduce((n, d) => n + alarmPoints.get(d.id).length, 0);
+			let done = 0;
+			let failed = 0;
+			try {
+				for (const d of devices) {
+					const points = alarmPoints.get(d.id);
+					state.alarms.label = `Lecture des alarmes · ${d.name || d.deviceId}`;
+					const track = state.alarms.devices[d.id];
+					const status = {};
+					try {
+						let read = 0;
+						for (let i = 0; i < points.length; i += ALARM_CHUNK) {
+							const chunk = points.slice(i, i + ALARM_CHUNK);
+							const results = await hub.readPointStatus(ctx.organ, d, chunk, { values: true });
+							if (mine !== session) return;
+							results.forEach((r, k) => {
+								const p = chunk[k];
+								if (r.value !== undefined) {
+									p.value = r.value;
+									read++;
+								}
+								status[p.id] = Object.freeze({ flags: r.flags, reliability: r.reliability, error: r.error || "", at: Date.now() });
+							});
+							state.alarms.progress = (100 * (done + i + chunk.length)) / total;
+						}
+						if (!read) throw new Error("aucune valeur lisible");
+						Object.assign(track, { at: Date.now(), error: "" });
+					} catch (e) {
+						if (mine !== session) return;
+						failed++;
+						track.error = e.message || String(e);
+					}
+					state.status = Object.assign({}, state.status, status);
+					done += points.length;
+					store._refreshAlarmRows();
+				}
+				const active = state.alarms.rows.filter((r) => !r.repeated).length;
+				store.notify(`${active ? `${active} alarme(s) active(s)` : "Aucune alarme active"} sur ${devices.length - failed} automate(s) relu(s)${failed ? `, ${failed} en échec` : ""}`, failed > 0);
+			} finally {
+				if (mine === session) state.alarms.busy = false;
+			}
+		},
+
+		/** une rafale de changements : un seul nouveau rendu */
+		_refreshAlarmsSoon() {
+			if (alarmTimer) return;
+			alarmTimer = setTimeout(() => {
+				alarmTimer = null;
+				store._refreshAlarmRows();
+			}, 300);
+		},
+
+		_refreshAlarmRows() {
+			const rows = [];
+			for (const d of state.devices) {
+				const points = alarmPoints.get(d.id) || [];
+				const shown = new Set(activeAlarms(points).map((p) => p.id));
+				const known = new Set(points.map((p) => p.id));
+				// autres points (sondes…) que l'automate signale lui-même en alarme, d'après le dernier état lu
+				const others = (state.points[d.id] || []).filter((p) => !known.has(p.id) && ((state.status[p.id] || {}).flags || {}).inAlarm);
+				for (const p of points.concat(others)) {
+					const status = state.status[p.id];
+					const flagged = !!(status && status.flags && (status.flags.inAlarm || status.flags.fault));
+					if (!flagged && !alarmIsOn(p)) {
+						alarmStarts.delete(p.id);
+						continue;
+					}
+					let start = alarmStarts.get(p.id);
+					if (!start) {
+						start = { since: 0, exact: false, seenAt: Date.now(), search: known.has(p.id) }; // historique lisible pour un tout ou rien seulement
+						alarmStarts.set(p.id, start);
+					}
+					// `repeated` : synthèse d'une alarme détaillée déjà affichée
+					rows.push(Object.freeze({ pointId: p.id, deviceNode: d.id, device: `${d.name || "(sans nom)"} #${d.deviceId}`, name: p.name, object: objectLabel(p), summary: isSummaryAlarm(p), repeated: !flagged && !shown.has(p.id), flagged, since: start.since, exact: start.exact, seenAt: start.seenAt }));
+				}
+			}
+			rows.sort((a, b) => (b.since || b.seenAt) - (a.since || a.seenAt) || a.device.localeCompare(b.device, "fr", { numeric: true }));
+			state.alarms.rows = Object.freeze(rows);
+			store._searchAlarmStarts();
+		},
+
+		/** début des alarmes déjà actives à l'ouverture, cherché dans l'historique du Hub */
+		async _searchAlarmStarts() {
+			const mine = session;
+			const todo = Array.from(alarmStarts.entries()).filter(([, s]) => s.search).slice(0, ALARM_HISTORY_MAX);
+			if (!todo.length) return;
+			todo.forEach(([, s]) => (s.search = false));
+			let found = false;
+			for (let i = 0; i < todo.length; i += 10) {
+				await Promise.all(
+					todo.slice(i, i + 10).map(async ([id, start]) => {
+						try {
+							const since = alarmSince(store.point(id), await hub.loadHistory(id, ALARM_HISTORY_HOURS));
+							if (!since) return;
+							Object.assign(start, { since: since.t, exact: since.exact });
+							found = true;
+						} catch (e) {
+							console.warn("[bacnet assistant] historique d'une alarme illisible", e);
+						}
+					}),
+				);
+				if (mine !== session) return;
+			}
+			if (found) store._refreshAlarmRows();
+		},
+
+		_stopAlarmWatch() {
+			unwatchAlarms.forEach((fn) => fn());
+			unwatchAlarms = [];
+			alarmPoints = new Map();
+			if (alarmTimer) clearTimeout(alarmTimer);
+			alarmTimer = null;
 		},
 
 		/* ------------------------------------------- journal et santé de l'organ */
@@ -1068,6 +1249,8 @@ export function createStore() {
 			unwatchUnanswered = null;
 			if (unwatchCommands) unwatchCommands();
 			unwatchCommands = null;
+			store._stopAlarmWatch();
+			alarmStarts = new Map();
 			session++;
 			unwatch.forEach((fn) => fn());
 			unwatch = [];
