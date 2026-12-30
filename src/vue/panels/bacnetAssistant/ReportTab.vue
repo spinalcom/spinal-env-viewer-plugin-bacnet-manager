@@ -79,8 +79,9 @@
             <span>Communication : <b :class="'bxa-' + d.health">{{ d.commLabel || healthLabel(d.health) }}</b></span>
             <span v-if="d.live">Lecture directe : <b :class="d.live.ok === d.live.total ? 'bxa-ok' : d.live.ok ? 'bxa-warn' : 'bxa-crit'">{{ d.live.ok }}/{{ d.live.total }}</b><template v-if="d.live.avgMs !== null"> · {{ d.live.avgMs }} ms</template></span>
             <span v-if="d.pilot">Écriture : <b :class="d.pilot.failed ? 'bxa-crit' : d.pilot.ok ? 'bxa-ok' : 'bxa-muted'">{{ d.pilot.ok }}/{{ d.pilot.total }} OK</b><template v-if="d.pilot.skipped"> · {{ d.pilot.skipped }} non testé(s)</template></span>
+            <span v-if="d.status">État : <b :class="d.status.rows.length ? 'bxa-warn' : 'bxa-ok'">{{ statusText(d.status) }}</b></span>
           </div>
-          <details v-if="(d.pilot && d.pilot.rows.length) || (d.live && d.live.failed) || d.suspicious.length">
+          <details v-if="(d.pilot && d.pilot.rows.length) || (d.live && d.live.failed) || (d.status && d.status.rows.length) || d.suspicious.length">
             <summary class="bxa-small">Détail des tests</summary>
             <table class="bxa-table bxa-mt">
               <thead><tr><th>Test</th><th>Objet</th><th>Valeur</th><th>Résultat</th></tr></thead>
@@ -91,6 +92,9 @@
                 </tr>
                 <tr v-for="r in d.live ? d.live.rows.filter((x) => x.error) : []" :key="'l' + r.pointId">
                   <td>Lecture directe</td><td>{{ r.object }} {{ r.name }}</td><td>—</td><td><span class="bxa-tag crit">échec</span> <span class="bxa-muted">{{ r.error }}</span></td>
+                </tr>
+                <tr v-for="r in d.status ? d.status.rows : []" :key="'e' + r.pointId">
+                  <td>État</td><td>{{ typeShort(r) }} {{ r.name }}</td><td>{{ r.value }}</td><td><span class="bxa-tag warn">anomalie</span> <span class="bxa-muted">{{ r.why }}</span></td>
                 </tr>
                 <tr v-for="r in d.suspicious" :key="'s' + r.pointId">
                   <td>Valeur</td><td>{{ r.object }} {{ r.name }}</td><td>{{ r.value }}</td><td><span class="bxa-tag warn">suspecte</span> <span class="bxa-muted">{{ r.why }}</span></td>
@@ -276,6 +280,12 @@ export default {
       for (const f of this.report.findings) if (f.nodeId === nodeId) out[f.level]++;
       return out;
     },
+    typeShort(r) {
+      return objectType(r.typeId).short + r.instance;
+    },
+    statusText(status) {
+      return `${status.rows.length ? `${status.rows.length} anomalie(s)` : "normal"} sur ${status.read} point(s)`;
+    },
     healthLabel(h) {
       return { ok: "OK", warn: "dégradée", crit: "en défaut", unknown: "non vérifiée" }[h] || h;
     },
@@ -319,10 +329,11 @@ export default {
           const tests = [
             ...(d.pilot ? d.pilot.rows.map((t) => `<tr><td>Écriture P16</td><td>${esc(t.object)} ${esc(t.name)}</td><td>${esc(t.value === undefined || t.value === null ? "—" : t.value)}</td><td class="${t.status === "failed" ? "crit" : ""}">${t.status === "ok" ? "OK" : t.status === "failed" ? "échec" : "non testé"} — ${esc(t.reason)}</td></tr>`) : []),
             ...(d.live ? d.live.rows.filter((t) => t.error).map((t) => `<tr><td>Lecture directe</td><td>${esc(t.object)} ${esc(t.name)}</td><td>—</td><td class="crit">${esc(t.error)}</td></tr>`) : []),
+            ...(d.status ? d.status.rows.map((t) => `<tr><td>État</td><td>${esc(this.typeShort(t))} ${esc(t.name)}</td><td>${esc(t.value)}</td><td class="warn">${esc(t.why)}</td></tr>`) : []),
             ...d.suspicious.map((t) => `<tr><td>Valeur</td><td>${esc(t.object)} ${esc(t.name)}</td><td>${esc(t.value)}</td><td class="warn">suspecte — ${esc(t.why)}</td></tr>`),
           ].join("");
           return `<section class="dev"><h3>${esc(d.label)} <span class="muted">${esc(d.address)} · ${esc(d.networkName)}</span></h3>
-            <div class="muted">${d.points} points${d.empty ? `, ${d.empty} sans valeur` : ""} · profil ${esc(d.profile || "—")} (${d.monitored ? "supervisé" : "non supervisé"}) · communication ${esc(d.commLabel || health(d.health))}${d.live ? ` · lecture directe ${d.live.ok}/${d.live.total}` : ""}${d.pilot ? ` · écriture ${d.pilot.ok}/${d.pilot.total} OK` : ""}</div>
+            <div class="muted">${d.points} points${d.empty ? `, ${d.empty} sans valeur` : ""} · profil ${esc(d.profile || "—")} (${d.monitored ? "supervisé" : "non supervisé"}) · communication ${esc(d.commLabel || health(d.health))}${d.live ? ` · lecture directe ${d.live.ok}/${d.live.total}` : ""}${d.pilot ? ` · écriture ${d.pilot.ok}/${d.pilot.total} OK` : ""}${d.status ? ` · état des points : ${esc(this.statusText(d.status))}` : ""}</div>
             ${fs.length ? `<ul>${fs.map((f) => `<li class="${f.level}">${esc(f.message)}${f.action ? ` <span class="muted">→ ${esc(f.action)}</span>` : ""}</li>`).join("")}</ul>` : '<p class="muted">Aucun constat.</p>'}
             ${tests ? `<table><tr><th>Test</th><th>Objet</th><th>Valeur</th><th>Résultat</th></tr>${tests}</table>` : ""}</section>`;
         })

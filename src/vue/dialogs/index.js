@@ -1,11 +1,9 @@
 import Vue from "vue";
 
 import CreateGTBNetworkContextDialog from "./createContext.vue";
-import ModifyTimeIntervalDialog from "./modifyTimeInterval.vue";
 import AddOrganDialog from "./addOrgan.vue";
 import LinkProfilToBmsDeviceDialog from "./linkToProfilDialog.vue";
 import UnLinkProfilToBmsDeviceDialog from "./unLinkToProfilDialog.vue";
-import LinkToBimAutomateDialog from "./linkToBimAutomate.vue";
 import GetBacnetValueDialog from "./getBacnetValue.vue";
 import CreateSubnetworkDialog from "./createSubNetwork.vue";
 import CreateDeviceDialog from "./createDevice.vue";
@@ -36,11 +34,6 @@ const dialogs = [
       parentContainer: document.body
    },
    {
-      name: "modifyTimeIntervalDialog",
-      vueMountComponent: Vue.extend(ModifyTimeIntervalDialog),
-      parentContainer: document.body
-   },
-   {
       name: "addOrganDialogDialog",
       vueMountComponent: Vue.extend(AddOrganDialog),
       parentContainer: document.body
@@ -48,11 +41,6 @@ const dialogs = [
    {
       name: "linkProfilToBmsDeviceDialog",
       vueMountComponent: Vue.extend(LinkProfilToBmsDeviceDialog),
-      parentContainer: document.body
-   },
-   {
-      name: "linkToBimAutomateDialog",
-      vueMountComponent: Vue.extend(LinkToBimAutomateDialog),
       parentContainer: document.body
    },
    {

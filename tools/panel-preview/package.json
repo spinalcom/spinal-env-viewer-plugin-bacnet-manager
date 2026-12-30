@@ -6,5 +6,5 @@
     "build": "node build.js && cp node_modules/vue-material/dist/vue-material.min.css node_modules/vue-material/dist/theme/default-dark.css public/",
     "serve": "npm run build && python3 -m http.server 8790 --bind 127.0.0.1 --directory public"
   },
-  "devDependencies": { "esbuild": "0.21.5", "vue": "2.7.16", "vue-material": "1.0.0-beta-16" }
+  "devDependencies": { "esbuild": "0.21.5", "spinal-core-connectorjs": "git+https://github.com/spinalcom/spinal-core-connectorjs.git", "vue": "2.7.16", "vue-material": "1.0.0-beta-16" }
 }

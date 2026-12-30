@@ -6,7 +6,7 @@ import { objectType } from "./bacnetTypes";
 
 export const LIVE_FEATURE = "liveRead";
 export const WRITE_CHECK_FEATURE = "writeCheck";
-export const LIVE_DEFAULTS = { livePerDevice: 20, pilotPerDevice: 5 };
+export const LIVE_DEFAULTS = { livePerDevice: 20, pilotPerDevice: 5, statusPerDevice: 200 };
 /** réponse moyenne au-delà de laquelle l'automate est signalé lent */
 export const SLOW_MS = 1500;
 

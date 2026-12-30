@@ -22,6 +22,8 @@ import { findProfileContext, getProfileContext, setInfo } from "./profileWriter"
 import { parseRules, serializeRules, RULES_INFO_KEY } from "./supervisionRules";
 import { commFieldOf } from "./format";
 import { UNANSWERED_ATTR, parseUnanswered } from "./unanswered";
+import { COMMAND_LOG_ATTR, TIMED_RELEASES_ATTR, parseList } from "./commandLog";
+import { STATE_LABELS_ATTR, parseLabels } from "./pointStatus";
 import { createReadWatch, READ_WATCH, STALL_REASONS } from "./readWatch";
 import { isListenerMonitored } from "../../../js/monitoringActionState";
 import { getTimeSeriesMode, setListenerTimeSeries } from "../../../js/timeSeriesModes";
@@ -82,7 +84,7 @@ export async function readOrgan(organ) {
 			info.features = organFeatures(model);
 			for (const key of model._attribute_names || []) {
 				const v = val(model[key]);
-				if (key === UNANSWERED_ATTR || key === REPORT_ATTR) continue; // JSON affichés par l'assistant
+				if ([UNANSWERED_ATTR, REPORT_ATTR, COMMAND_LOG_ATTR, TIMED_RELEASES_ATTR].includes(key)) continue; // JSON affichés par l'assistant
 				if (v === null || ["string", "number", "boolean"].includes(typeof v)) info.attributes.push({ key, value: v });
 			}
 		}
@@ -130,6 +132,38 @@ export async function watchUnanswered(organ, onChange) {
 		if (attr && attrProcess !== null) attr.unbind(attrProcess);
 	};
 }
+
+/**
+ * Suit le journal des commandes et les commandes temporaires tenus par l'organ : `onChange({ log, timed })`
+ * tout de suite puis à chaque modification ; renvoie la fonction d'arrêt.
+ */
+export async function watchCommands(organ, onChange) {
+	const model = organ ? await organ.getElement(true) : null;
+	if (!model) return () => {};
+	const names = [COMMAND_LOG_ATTR, TIMED_RELEASES_ATTR];
+	let last = null;
+	const read = () => {
+		const json = names.map((n) => (model[n] ? model[n].get() : "[]"));
+		if (last && json.every((v, i) => v === last[i])) return; // autre attribut du modèle modifié
+		last = json;
+		onChange({ log: parseList(json[0]), timed: parseList(json[1]) });
+	};
+	const process = model.bind(read, false); // aussi appelé quand un attribut du modèle change ou est ajouté
+	read();
+	return () => model.unbind(process);
+}
+
+/** nom de l'utilisateur connecté au Studio (pour le journal des commandes) ; "" si inconnu. Rien d'autre n'est lu. */
+export function currentUser() {
+	try {
+		const { username } = window.spinal.spinalSystem.getUser() || {};
+		return typeof username === "string" ? username : "";
+	} catch (e) {
+		return "";
+	}
+}
+/** informations d'affichage du journal, jointes à une commande */
+const commandMeta = (device, point) => ({ user: currentUser() || "Studio (utilisateur inconnu)", deviceName: device.name || "", pointName: point.name || "" });
 
 /** réécrit la liste (pour « oublier » des IP) ; l'organ relit la liste avant chaque écriture */
 export async function saveUnanswered(organ, list) {
@@ -186,6 +220,7 @@ function pointFrom(endpoint, element, group) {
 		description: info.description || "",
 		min: info.min_pres_value,
 		max: info.max_pres_value,
+		labels: parseLabels(info[STATE_LABELS_ATTR]), // libellés des états, lus par l'organ
 	};
 }
 
@@ -470,8 +505,8 @@ export async function listPendingReads(organNode) {
 /* ---------------------------------------------------------------- pilotage */
 
 /**
- * Écrit une valeur via l'organ (SpinalPilotModel). Résout "success" ou "error" ;
- * rejette si l'organ ne traite pas la demande dans le délai.
+ * Écrit une valeur via l'organ (SpinalPilotModel). Résout "success" ;
+ * rejette avec la raison du refus, ou si l'organ ne traite pas la demande dans le délai.
  */
 export async function writePoint(organ, device, point, value, priority) {
 	const request = {
@@ -481,6 +516,7 @@ export async function writePoint(organ, device, point, value, priority) {
 		objectId: { type: point.typeId, instance: point.instance },
 		value,
 		priority,
+		meta: commandMeta(device, point),
 	};
 	const pilot = new SpinalPilotModel(organ, [request]);
 	await pilot.addToGraph();
@@ -501,7 +537,14 @@ export async function writePoint(organ, device, point, value, priority) {
 			if (state !== "success" && state !== "error") return;
 			clearTimeout(timer);
 			pilot.state.unbind(process);
-			resolve(state);
+			if (state === "success") return resolve(state);
+			let why = "";
+			try {
+				why = JSON.parse(pilot.result.get()).error;
+			} catch (e) {
+				/* organ sans raison du refus */
+			}
+			reject(new Error(why || "refusé par l'automate ou injoignable"));
 		});
 	});
 }
@@ -521,7 +564,7 @@ export function readPriorityArray(organ, device, point) {
  * résout le tableau de priorités relu après le relâchement.
  */
 export async function releasePriority(organ, device, point, priority) {
-	const request = { release: { kind: "priority", address: device.address, SADR: device.sadr || undefined, deviceId: device.deviceId, objectId: { type: point.typeId, instance: point.instance }, priority } };
+	const request = { release: { kind: "priority", address: device.address, SADR: device.sadr || undefined, deviceId: device.deviceId, objectId: { type: point.typeId, instance: point.instance }, priority }, meta: commandMeta(device, point) };
 	return submitPilotWithResult(organ, request, getNode(point.id));
 }
 
@@ -537,8 +580,41 @@ export function liveRead(organ, device, points) {
 
 /** test d'écriture non intrusif (valeur actuelle réécrite en P16, relue, relâchée) : { status, reason, … } par point */
 export function writeCheck(organ, device, points) {
-	const requests = points.map((p) => ({ test: Object.assign({ kind: "writeCheck" }, objectRef(device, p)) }));
+	const requests = points.map((p) => ({ test: Object.assign({ kind: "writeCheck" }, objectRef(device, p)), meta: commandMeta(device, p) }));
 	return submitPilotWithResult(organ, requests, null, { all: true, timeoutMs: 30000 + requests.length * 15000 });
+}
+
+/* ------------------------------------ état réel, commande temporaire, santé */
+
+/**
+ * État réel de points d'un automate (Status_Flags, Reliability) et, avec `texts`, leurs libellés d'états.
+ * Renvoie un résultat { flags, reliability, labels, error } par point, dans l'ordre.
+ */
+export async function readPointStatus(organ, device, points, { texts = false } = {}) {
+	const { address, SADR, deviceId } = objectRef(device, points[0]);
+	const objects = points.map((p) => ({ type: Number(p.typeId), instance: Number(p.instance) }));
+	const result = await submitPilotWithResult(organ, { read: { kind: "pointStatus", address, SADR, deviceId, objects, texts } }, null, { timeoutMs: 30000 + points.length * 1000 });
+	const byKey = new Map(result.points.map((r) => [`${r.type}_${r.instance}`, r]));
+	return points.map((p) => byKey.get(`${Number(p.typeId)}_${Number(p.instance)}`) || { error: "non lu" });
+}
+
+/** garde les libellés d'états d'un point sur son nœud */
+export function saveStateLabels(pointId, labels) {
+	const node = getNode(pointId);
+	if (!node) return;
+	const json = JSON.stringify(labels);
+	if (!node.info[STATE_LABELS_ATTR]) node.info.add_attr({ [STATE_LABELS_ATTR]: json });
+	else if (node.info[STATE_LABELS_ATTR].get() !== json) node.info[STATE_LABELS_ATTR].set(json);
+}
+
+/** écrit une valeur que l'organ relâchera après `durationS` secondes ; renvoie { array, releaseAt } */
+export function timedWrite(organ, device, point, value, priority, durationS) {
+	const request = { timed: Object.assign({ kind: "write", value, priority, durationS }, objectRef(device, point)), meta: commandMeta(device, point) };
+	return submitPilotWithResult(organ, request, getNode(point.id));
+}
+
+export function readHealth(organ) {
+	return submitPilotWithResult(organ, { read: { kind: "health" } });
 }
 
 /** dernier rapport de commissioning, gardé dans le modèle de l'organ (JSON) */
@@ -780,6 +856,7 @@ function monitoringState(deviceId) {
 		timeSeries: hasListener && listener.saveTimeSeries ? getTimeSeriesMode(listener.saveTimeSeries.get()) : "none",
 		hasListener,
 		indicators: readIndicators(listener),
+		deadband: hasListener && listener[DEADBAND_ATTR] ? String(listener[DEADBAND_ATTR].get()) : "",
 	};
 }
 
@@ -794,6 +871,16 @@ export function setIndicator(device, kind, enabled) {
 	if (!listener || listener === -1) throw new Error(`Démarrez d'abord la supervision de « ${device.name} » : ses indicateurs se règlent sur son modèle de supervision`);
 	if (listener[attr]) listener[attr].set(!!enabled);
 	else listener.add_attr({ [attr]: !!enabled });
+	return monitoringState(device.id);
+}
+
+/** seuil de variation de l'historique d'un automate ("" : aucun, "0.5" : écart absolu, "2%" : écart relatif) */
+const DEADBAND_ATTR = "historyDeadband";
+export function setDeadband(device, value) {
+	const listener = listeners.get(device.id);
+	if (!listener || listener === -1) throw new Error(`Démarrez d'abord la supervision de « ${device.name} » : le seuil se règle sur son modèle de supervision`);
+	if (listener[DEADBAND_ATTR]) listener[DEADBAND_ATTR].set(String(value));
+	else listener.add_attr({ [DEADBAND_ATTR]: String(value) });
 	return monitoringState(device.id);
 }
 

@@ -2,6 +2,31 @@
 
 ## Non publié
 
+### État réel des points
+- Fiche d'un point : en alarme, en défaut (avec la raison), forcé localement, hors service, lu sur l'automate à l'ouverture.
+- Onglet Points : bouton « État » pour lire tous les points de l'automate, repère sur les lignes concernées, filtre « En anomalie ».
+- Commissioning (lecture en direct cochée) : jusqu'à 200 points par automate vérifiés ; anomalies dans les constats, la vue par automate et le rapport imprimé.
+
+### Libellés des états
+- Binaires et multi-états affichés et pilotés avec les textes de l'automate (« Confort (2) », « Marche »). Lus par l'organ avec les objets, ou avec l'état du point.
+
+### Commandes temporaires et journal
+- Pilotage : durée au choix (sans limite, 15 min à 7 jours) ; l'organ relâche la priorité à la fin. L'échéance est affichée dans les priorités.
+- Journal tenu par l'organ (date, utilisateur, valeur, priorité, résultat), commun à tous les postes : onglet Supervision (filtre, échecs seulement, export CSV) et fiche du point. Journal de la session avec un organ ancien.
+
+### Historique et santé
+- Seuil de variation de l'historique « Sur changement », par automate (menu ⋯ de l'automate) ou sur une sélection (Supervision, « Plus »).
+- Onglet Organ : carte « Santé » (version, mémoire, service BACnet, files d'attente).
+
+### Nettoyage et tests automatiques
+- Retirés, car plus rien ne les ouvrait : boutons `resume`, `stop`, `editTimeInterval`, `linkDeviceToBim`, dialogues `modifyTimeIntervalDialog` et `linkToBimAutomateDialog`, composant `discover.vue`.
+- GitHub Actions : tests à chaque push et pull request ; `npm test` ne dépend plus du Studio.
+
+### Fiche d'un point : priorités et pilotage des points non commandables
+- « Voir les priorités » lit le tableau de priorités de n'importe quel point ; « Piloter quand même » ouvre l'écriture sur une entrée (AI, BI, MI). L'ouverture vaut pour ce point, tant que l'assistant est ouvert.
+- Avertissement, repris dans la confirmation, si l'objet n'a pas de priorités : l'écriture remplace directement la valeur et ne peut pas être relâchée.
+- Raison du refus affichée en clair (lecture seule, pas de tableau de priorités, hors plage…), avec un organ à jour.
+
 ### Règles de supervision : expressions régulières
 - Pour chaque règle, le nom du point est filtré par « contient » (textes séparés par des virgules) ou « regex » (casse et accents ignorés). Une expression invalide est signalée sous le champ et bloque l'enregistrement.
 - Appliqué par l'organ (à mettre à jour) et par « Règles du site » dans l'éditeur de profil.

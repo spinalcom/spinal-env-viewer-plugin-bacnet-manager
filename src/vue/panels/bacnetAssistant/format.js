@@ -1,5 +1,6 @@
 /* Formatage des valeurs, indicateurs de santé et export CSV. */
 import { objectType } from "./bacnetTypes";
+import { stateLabel } from "./pointStatus";
 
 // unités BACnet (noms de l'énumération, en minuscules, « _ » et « - » lus comme des espaces)
 const UNIT_SHORT = {
@@ -73,8 +74,10 @@ export function valueParts(p, value = p.value) {
 	if (value === undefined || value === null || value === "") return { text: "—", unit: "", kind: "empty" };
 	if (objectType(p.typeId).kind === "binary" || typeof value === "boolean") {
 		const on = value === true || Number(value) === 1 || String(value).toLowerCase() === "active";
-		return { text: on ? "Actif" : "Inactif", unit: "", kind: on ? "on" : "off" };
+		return { text: stateLabel(p.labels, on) || (on ? "Actif" : "Inactif"), unit: "", kind: on ? "on" : "off" };
 	}
+	const state = stateLabel(p.labels, value);
+	if (state) return { text: state, unit: `(${value})`, kind: "text" }; // multi-états : libellé et numéro
 	const n = typeof value === "number" ? value : Number(value);
 	if (Number.isFinite(n) && String(value).trim() !== "") return { text: (Math.round(n * 100) / 100).toLocaleString("fr-FR"), unit: unitShort(p.unit), kind: "num" };
 	return { text: String(value), unit: "", kind: "text" };
@@ -94,8 +97,10 @@ export function fmtValue(v, unit) {
 export function fmtPoint(p, value = p.value) {
 	if (objectType(p.typeId).kind === "binary" && value !== "" && value !== null && value !== undefined) {
 		const on = value === true || Number(value) === 1 || String(value).toLowerCase() === "active";
-		return on ? "Actif" : "Inactif";
+		return stateLabel(p.labels, on) || (on ? "Actif" : "Inactif");
 	}
+	const state = value === "" || value === null || value === undefined ? "" : stateLabel(p.labels, value);
+	if (state) return `${state} (${value})`;
 	return fmtValue(value, p.unit);
 }
 

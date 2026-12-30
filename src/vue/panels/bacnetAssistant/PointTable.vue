@@ -19,6 +19,7 @@ Composant à part : le défilement ne redessine qu'elle, pas tout l'onglet (list
           :key="p.id"
           :point="p"
           :live="live[p.id] || null"
+          :status="status[p.id] || null"
           :show-sup="!!sup.profile"
           :sup="sup.points[store.pointKey(p)] || null"
           :auto="families"
@@ -50,6 +51,7 @@ export default {
     store: { type: Object, required: true },
     points: { type: Array, required: true }, // points filtrés
     live: { type: Object, required: true },
+    status: { type: Object, required: true }, // états réels lus, par point
     sup: { type: Object, required: true },
     families: { type: Boolean, default: false },
     options: { type: Array, required: true },

@@ -72,6 +72,11 @@
                 <div class="bxa-menu-head">Historique</div>
                 <button v-for="o in TIME_SERIES" :key="o.value" type="button" :class="{ on: shownTimeSeries === o.value }" @click="setTimeSeries(o.value)">{{ o.label }}</button>
                 <hr />
+                <template v-if="store.supportsDeadband() && shownTimeSeries === 'onChange'">
+                  <div class="bxa-menu-head" :title="DEADBAND_HELP">Seuil de variation</div>
+                  <button v-for="o in deadbands" :key="'db' + o.value" type="button" :class="{ on: (mon.deadband || '') === o.value }" :disabled="!mon.hasListener" :title="mon.hasListener ? DEADBAND_HELP : 'Démarrez d\'abord la supervision de cet automate'" @click="monitor('deadband', o.value)">{{ o.label }}</button>
+                  <hr />
+                </template>
                 <div class="bxa-menu-head">Indicateurs</div>
                 <button
                   v-for="k in INDICATORS"
@@ -130,7 +135,11 @@
           <option value="multistate">Multi-états</option>
           <option value="cmd">Commandables</option>
           <option value="empty">Sans valeur</option>
+          <option value="anomaly" v-if="statusRead.at">En anomalie ({{ anomalyCount }})</option>
         </select>
+        <md-button v-if="store.supportsPointStatus()" class="md-dense" :disabled="statusRead.running" :title="statusTitle" @click="store.readDeviceStatus(device.id)">
+          <md-icon>fact_check</md-icon> {{ statusRead.running ? `${statusRead.done} / ${statusRead.total}` : "État" }}
+        </md-button>
         <md-button class="md-icon-button md-dense" title="Exporter les points en CSV" @click="exportCsv"><md-icon>file_download</md-icon></md-button>
       </div>
 
@@ -163,6 +172,7 @@
         :store="store"
         :points="filtered"
         :live="state.live"
+        :status="state.status"
         :sup="sup"
         :families="supFamilies"
         :options="supOptions"
@@ -185,7 +195,8 @@ import { objectType, SENSOR_TYPES, READ_MODES, downloadCsv } from "./store";
 import PointTable from "./PointTable.vue";
 import BxaMenu from "./BxaMenu.vue";
 import ProfileDrawer from "./ProfileDrawer.vue";
-import { TIME_SERIES, INDICATORS, savedTimeSeries, saveTimeSeries, timeSeriesLabel, timeSeriesShort } from "./prefs";
+import { anomaliesOf } from "./pointStatus";
+import { TIME_SERIES, INDICATORS, DEADBANDS, DEADBAND_HELP, savedTimeSeries, saveTimeSeries, timeSeriesLabel, timeSeriesShort } from "./prefs";
 import { PROFILE_INTERVALS, intervalKey, intervalLabel, usesFamilies } from "./profilePlan";
 
 export default {
@@ -197,6 +208,7 @@ export default {
     this.READ_MODES = READ_MODES;
     this.TIME_SERIES = TIME_SERIES;
     this.INDICATORS = INDICATORS;
+    this.DEADBAND_HELP = DEADBAND_HELP;
     return { pane: "points", startTimeSeries: savedTimeSeries(), state: this.store.state, deviceFilter: "", filter: "", kind: "", types: [...SENSOR_TYPES], readMode: "changed", supBusy: false, supPending: {} };
   },
   computed: {
@@ -274,6 +286,21 @@ export default {
       const on = INDICATORS.filter((k) => (m.indicators || {})[k.kind]).map((k) => k.short);
       return `Profil « ${m.profile} » · historique ${timeSeriesShort(this.shownTimeSeries)} · indicateurs : ${on.length ? on.join(", ") : "aucun"}`;
     },
+    /** seuils proposés, plus celui de l'automate s'il a une autre valeur */
+    deadbands() {
+      const current = (this.mon && this.mon.deadband) || "";
+      return DEADBANDS.some((o) => o.value === current) ? DEADBANDS : [...DEADBANDS, { value: current, label: current.replace(".", ",") }];
+    },
+    statusRead() {
+      return this.state.statusReads[this.state.currentDevice] || { running: false, done: 0, total: 0, at: 0 };
+    },
+    anomalyCount() {
+      return this.points.filter((p) => anomaliesOf(this.state.status[p.id]).length).length;
+    },
+    statusTitle() {
+      const at = this.statusRead.at;
+      return "Lire sur l'automate l'état des points : en alarme, en défaut, forcé localement, hors service" + (at ? `\nDernière lecture : ${new Date(at).toLocaleTimeString("fr-FR")}` : "");
+    },
     profileTabTitle() {
       const p = this.sup.profile;
       if (!p) return "Profil de supervision : points supervisés et fréquences";
@@ -291,6 +318,7 @@ export default {
         if (f && ![t.short + p.instance, p.name, p.group, p.description].join(" ").toLowerCase().includes(f)) return false;
         if (!k) return true;
         if (k === "cmd") return !!t.cmd;
+        if (k === "anomaly") return anomaliesOf(this.state.status[p.id]).length > 0;
         if (k === "empty") return p.value === "" || p.value === null || p.value === undefined;
         return t.kind === k;
       });
@@ -306,6 +334,7 @@ export default {
       immediate: true,
       async handler(id) {
         if (!id) return;
+        if (this.kind === "anomaly") this.kind = ""; // l'état du nouvel automate n'est pas encore lu
         if (!this.state.monitoring[id]) this.store.run(() => this.store.loadMonitoring([id]));
         if (!this.state.supervision[id]) this.store.loadPointSupervision(id);
         if (this.state.points[id]) return this.store.watchDevice(id);

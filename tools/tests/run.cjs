@@ -23,7 +23,7 @@ const out = fs.mkdtempSync(path.join(os.tmpdir(), "bacnet-plugin-tests-"));
 try {
 	const files = tests.map((f) => {
 		const outfile = path.join(out, f.replace(/\.js$/, ".cjs"));
-		esbuild.buildSync({ entryPoints: [path.join(__dirname, f)], bundle: true, platform: "node", format: "cjs", outfile, logLevel: "error", external: ["node:*"] });
+		esbuild.buildSync({ entryPoints: [path.join(__dirname, f)], bundle: true, platform: "node", format: "cjs", outfile, logLevel: "error", external: ["node:*"], nodePaths: [path.join(__dirname, "../panel-preview/node_modules")] });
 		return outfile;
 	});
 	const r = spawnSync(process.execPath, ["--test", ...files], { stdio: "inherit" });

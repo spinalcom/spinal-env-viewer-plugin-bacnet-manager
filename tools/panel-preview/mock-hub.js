@@ -36,7 +36,59 @@ for (let i = 0; i < BIG; i++) {
 	devices.push({ id, networkId: i % 2 ? "net-b" : "net-a", name: `AUTO-${i}`, deviceId: 5000 + i, address: `10.0.${Math.floor(i / 250)}.${(i % 250) + 1}`, vendorId: 5, description: "" });
 	points[id] = Array.from({ length: 400 }, (_, k) => [[0, 1, 2, 3, 4, 5][k % 6], Math.floor(k / 6) + 1, `P_${k}`, k % 6 < 3 ? "degrees celsius" : "", k % 6 < 3 ? 20 + (k % 7) : k % 2]);
 }
+points["dev-1"].push([14, 1, "Mode_CTA", "", 2]);
 const values = {};
+const labelsOf = { "dev-1-14-1": { 1: "Arrêt", 2: "Confort", 3: "Réduit" }, "dev-1-4-1": { 0: "Arrêt", 1: "Marche" } };
+const flagsOf = { "dev-1-0-1": { fault: true }, "dev-1-4-1": { overridden: true }, "dev-4-0-2": { inAlarm: true } };
+const reliabilityOf = { "dev-1-0-1": 1 };
+export const currentUser = () => "marie";
+let commandLogEntries = [
+	{ at: Date.now() - 2 * 86400e3, action: "write", address: "192.168.10.21", deviceId: 1001, type: 2, instance: 1, value: 21, priority: 8, ok: true, user: "paul", pointName: "Consigne_T", deviceName: "CTA-01" },
+	{ at: Date.now() - 86400e3, action: "release", address: "192.168.10.21", deviceId: 1001, type: 2, instance: 1, priority: 8, ok: true, user: "paul", pointName: "Consigne_T", deviceName: "CTA-01" },
+	{ at: Date.now() - 3600e3, action: "write", address: "192.168.10.22", deviceId: 1002, type: 4, instance: 1, value: 1, priority: 10, ok: false, error: "BacnetError - Class:2 - Code:40" },
+];
+let timedEntries = [];
+const commandWatchers = [];
+const emitCommands = () => commandWatchers.forEach((cb) => cb(JSON.parse(JSON.stringify({ log: commandLogEntries, timed: timedEntries }))));
+const logCommand = (action, device, point, extra) => {
+	commandLogEntries.push({ at: Date.now(), action, address: device.address, deviceId: device.deviceId, type: point.typeId, instance: point.instance, ok: true, user: currentUser(), pointName: point.name, deviceName: device.name, ...extra });
+	emitCommands();
+};
+export async function watchCommands(organ, onChange) {
+	commandWatchers.push(onChange);
+	emitCommands();
+	return () => commandWatchers.splice(commandWatchers.indexOf(onChange), 1);
+}
+export async function readPointStatus(organ, device, pts, { texts } = {}) {
+	await wait(400);
+	if (device.deviceId === 1003) throw new Error("BacnetError - timeout");
+	return pts.map((p) => ({ flags: { inAlarm: false, fault: false, overridden: false, outOfService: false, ...(flagsOf[p.id] || {}) }, reliability: reliabilityOf[p.id] || 0, labels: texts ? labelsOf[p.id] : undefined }));
+}
+export function saveStateLabels() {}
+export async function timedWrite(organ, device, point, value, priority, durationS) {
+	await writePoint(organ, device, point, value, priority, true);
+	const releaseAt = Date.now() + durationS * 1000;
+	timedEntries = timedEntries.concat([{ address: device.address, deviceId: device.deviceId, objectId: { type: point.typeId, instance: point.instance }, priority, value, releaseAt, user: currentUser() }]);
+	logCommand("timed", device, point, { value, priority, until: releaseAt });
+	return { array: [], releaseAt };
+}
+export async function readHealth() {
+	await wait(500);
+	return {
+		readAt: Date.now(),
+		organ: { version: "3.6.0", node: "v20", uptimeS: 187000, memory: { rssMB: 612, heapMB: 410, heapLimitMB: 4144 } },
+		service: { version: "2.4.0", protocol: 2, capabilities: ["pointStatus"], hostedHere: true, ok: true, responseMs: 4, uptimeS: 187000, queued: { interactive: 0, polling: 6, bulk: 2 }, running: [{ name: "readMany" }, { name: "readMany" }] },
+		monitoring: { devices: 2, intervals: 3 },
+		objectReads: { waiting: 0, running: 1, locks: 0 },
+		timedReleases: timedEntries.length,
+	};
+}
+export function setDeadband(device, value) {
+	const m = monitoring[device.id];
+	if (!m || !monitoringOf(device.id).hasListener) throw new Error(`Démarrez d'abord la supervision de « ${device.name} » : le seuil se règle sur son modèle de supervision`);
+	m.deadband = value;
+	return monitoringOf(device.id);
+}
 const watchers = {};
 const monitoring = {
 	"dev-1": { profile: "CTA Siemens", monitored: true, timeSeries: "onChange" },
@@ -62,13 +114,13 @@ function makePoints(deviceId) {
 	return (points[deviceId] || []).map(([typeId, instance, name, unit, value]) => {
 		const id = `${deviceId}-${typeId}-${instance}`;
 		if (!(id in values)) values[id] = value;
-		return { id, group: ["AI", "AO", "AV", "BI", "BO", "BV"][typeId] || "MSV", name, instance, typeId, unit, value: values[id], description: "", min: typeId === 2 ? 10 : undefined, max: typeId === 2 ? 30 : undefined };
+		return { id, group: ["AI", "AO", "AV", "BI", "BO", "BV"][typeId] || "MSV", name, instance, typeId, unit, value: values[id], labels: null, description: "", min: typeId === 2 ? 10 : undefined, max: typeId === 2 ? 30 : undefined };
 	});
 }
 
 setInterval(() => {
 	for (const id of Object.keys(watchers)) {
-		if (typeof values[id] !== "number" || /-(3|4|5|19)-/.test(id)) continue;
+		if (typeof values[id] !== "number" || /-(3|4|5|14|19)-\d+$/.test(id)) continue;
 		values[id] = Math.round((values[id] + (Math.random() - 0.5) * 0.6) * 100) / 100;
 		watchers[id].forEach((cb) => cb(values[id]));
 	}
@@ -79,7 +131,7 @@ export const getNode = (id) => ({ id });
 export async function readOrgan() {
 	await wait(300);
 	return {
-		id: "organ-1", name: "spinal-organ-bacnet", type: "BACNET_ORGAN", canRestart: true, features: ["objectReadQueue", "readModes", "heartbeat", "liveRead", "writeCheck"],
+		id: "organ-1", name: "spinal-organ-bacnet", type: "BACNET_ORGAN", canRestart: true, features: ["objectReadQueue", "readModes", "heartbeat", "liveRead", "writeCheck", ...(/[?&]old=1/.test(location.search) ? [] : ["pointStatus", "timedWrite", "commandLog", "health", "historyDeadband"])],
 		attributes: [{ key: "version", value: "3.6.0" }, { key: "restart", value: false }],
 	};
 }
@@ -240,11 +292,13 @@ export async function listPendingReads() {
 	return [];
 }
 
-export async function writePoint(organ, device, point, value, priority = 8) {
+export async function writePoint(organ, device, point, value, priority = 8, timed = false) {
 	await wait(900);
+	if (point.typeId === 3 || (point.typeId === 0 && point.instance === 1)) throw new Error("Failed to write property with all possible data types: BacnetError - Class:2 - Code:40");
 	values[point.id] = value;
 	priorities[point.id] = { ...(priorities[point.id] || { 16: point.value }), [priority]: value };
 	(watchers[point.id] || []).forEach((cb) => cb(value));
+	if (!timed) logCommand("write", device, point, { value, priority });
 	return "success";
 }
 
@@ -258,6 +312,8 @@ export async function releasePriority(organ, device, point, priority) {
 	const active = result.slots.find((s) => s.value !== null);
 	values[point.id] = active ? active.value : result.relinquishDefault;
 	(watchers[point.id] || []).forEach((cb) => cb(values[point.id]));
+	timedEntries = timedEntries.filter((e) => !(e.deviceId === device.deviceId && e.priority === priority && e.objectId.type === point.typeId && e.objectId.instance === point.instance));
+	logCommand("release", device, point, { priority });
 	return result;
 }
 
@@ -286,6 +342,7 @@ export async function loadCommissioningReport() {
 
 export async function readPriorityArray(organ, device, point) {
 	await wait(500);
+	if (point.typeId === 3 || (point.typeId === 0 && point.instance === 1)) throw new Error("BacnetError - Class:2 - Code:32");
 	const slots = Array.from({ length: 16 }, (_, i) => ({ priority: i + 1, value: null }));
 	const own = priorities[point.id] || {};
 	if (!priorities[point.id]) own[16] = point.value === "" ? null : point.value;

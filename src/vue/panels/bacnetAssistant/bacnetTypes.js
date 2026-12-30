@@ -15,5 +15,19 @@ export const OBJECT_TYPES = {
 };
 export const objectType = (typeId) => OBJECT_TYPES[typeId] || { short: typeId == null ? "?" : "T" + typeId, kind: "other", label: "Type " + typeId };
 
+/**
+ * Objet hors de la liste des commandables, mais dont la valeur peut quand même être écrite sur demande
+ * (entrée AI / BI / MI hors service ou ouverte en écriture par l'automate).
+ */
+export const canForceWrite = (typeId) => [0, 3, 13].includes(Number(typeId));
+
+/** Erreur d'écriture ou de lecture de priorités, en clair (codes de la classe « property ») */
+export function explainPropertyError(message) {
+	const text = String(message || "");
+	const m = /Class:2\b.*?Code:(\d+)/.exec(text);
+	const why = m && { 9: "écriture refusée (type de valeur non accepté)", 32: "cet objet n'a pas de tableau de priorités", 37: "valeur hors plage", 40: "cet objet n'est pas modifiable (lecture seule)" }[m[1]];
+	return why ? `${why} — ${text}` : text;
+}
+
 /** Types proposés pour la lecture des objets (même liste que le dialogue « Get BACnet values ») */
 export const SENSOR_TYPES = [0, 1, 2, 3, 4, 5, 54, 13, 14, 19, 39, 12];

@@ -25,6 +25,18 @@ function write(key, value) {
   }
 }
 
+/** seuils de variation de l'historique proposés (mode « Sur changement », valeurs analogiques) */
+export const DEADBANDS = [
+  { value: "", label: "aucun" },
+  { value: "0.1", label: "0,1" },
+  { value: "0.5", label: "0,5" },
+  { value: "1", label: "1" },
+  { value: "1%", label: "1 %" },
+  { value: "2%", label: "2 %" },
+  { value: "5%", label: "5 %" },
+];
+export const DEADBAND_HELP = "Une valeur analogique n'est enregistrée que si elle s'écarte d'au moins ce seuil de la dernière valeur enregistrée (dans l'unité du point, ou en %). La valeur affichée, elle, suit toujours.";
+
 /** historique choisi en dernier (« Sur changement » par défaut) */
 export function savedTimeSeries() {
   const value = read(TIME_SERIES_KEY);

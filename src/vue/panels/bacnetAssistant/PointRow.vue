@@ -1,7 +1,7 @@
 <template>
   <!-- une ligne de la table des points : composant à part pour qu'une valeur ou un réglage ne redessine que sa ligne -->
   <tr class="bxa-clickable bxa-prow-main" @click="$emit('open', point)">
-    <td class="bxa-nowrap"><b>{{ type.short }}{{ point.instance }}</b><i v-if="type.cmd" class="md-icon md-icon-font bxa-cmd" title="Commandable : valeur modifiable depuis la fiche du point">touch_app</i></td>
+    <td class="bxa-nowrap"><b>{{ type.short }}{{ point.instance }}</b><i v-if="type.cmd" class="md-icon md-icon-font bxa-cmd" title="Commandable : valeur modifiable depuis la fiche du point">touch_app</i><i v-if="anomalies.length" class="md-icon md-icon-font bxa-anomaly" :class="anomalies[0].tone" :title="anomalies.map((a) => a.label).join(', ')">error_outline</i></td>
     <td :title="[point.name, point.description, point.group].filter(Boolean).join(' — ')">{{ point.name }} <small class="bxa-muted" v-if="point.description">{{ point.description }}</small></td>
     <td class="num bxa-val" :title="value.text + (value.unit ? ' ' + value.unit : '')">
       <span :key="flash ? t : 0" class="bxa-val-in" :class="['k-' + value.kind, { 'bxa-flash': flash }]">{{ value.text }}<small v-if="value.unit">{{ value.unit }}</small></span>
@@ -34,6 +34,7 @@
 
 <script>
 import { valueParts, objectType } from "./store";
+import { anomaliesOf } from "./pointStatus";
 import { intervalKey, intervalLabel } from "./profilePlan";
 
 export default {
@@ -41,6 +42,7 @@ export default {
   props: {
     point: { type: Object, required: true },
     live: { type: Object, default: null }, // { t, flash } : dernière mise à jour reçue (clignotement de la valeur)
+    status: { type: Object, default: null }, // état réel lu sur l'automate (alarme, défaut…)
     showSup: { type: Boolean, default: false },
     sup: { type: Object, default: null }, // { interval, override, absent }
     auto: { type: Boolean, default: false }, // profil avec fréquences par famille : « famille » possible
@@ -52,6 +54,9 @@ export default {
     return { armed: false }; // liste complète des fréquences construite au survol seulement
   },
   computed: {
+    anomalies() {
+      return anomaliesOf(this.status);
+    },
     supLabel() {
       if (this.supValue === "family") return this.familyLabel;
       const o = this.options.find((x) => x.value === this.supValue);
@@ -88,6 +93,9 @@ export default {
 /* valeurs : chiffres clairs, couleur distincte, unité courte en retrait */
 .bxa-table td.bxa-val { overflow: hidden; text-overflow: ellipsis; }
 .bxa-val-in { font-weight: 600; font-size: 13px; padding: 1px 4px; border-radius: 3px; }
+.bxa-anomaly { font-size: 15px !important; width: 15px; min-width: 15px; height: 15px; margin: 0 0 0 3px; vertical-align: -3px; cursor: help; }
+.bxa-anomaly.crit { color: var(--bxa-crit) !important; }
+.bxa-anomaly.warn { color: var(--bxa-warn) !important; }
 .bxa-val-in.k-num { color: #8fd3ff; }
 .bxa-val-in.k-text { color: #e6e6e6; }
 .bxa-val-in.k-empty { color: var(--bxa-muted); font-weight: 400; }

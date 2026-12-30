@@ -1,9 +1,4 @@
 import discoverNetworkBtn from "./bacnet/discoverBtn";
-// import startBtn from "./bacnet/resume";
-// import stopBtn from "./bacnet/stop";
-
-// import editTimeIntervalBtn from "./bacnet/editTimeInterval";
-// import linkDeviceToBim from "./viewer/linkDeviceToBim";
 import locateBimObject from "./bacnet/locateBimObject";
 
 import createNetworkContext from "./viewer/createNetworkContext";
@@ -24,13 +19,9 @@ export {
    discoverNetworkBtn,
    createNetworkContext,
    createSubNetworkBtn,
-   // startBtn,
-   // stopBtn,
-   // editTimeIntervalBtn,
    addOrganBtn,
    linkProfilToBmsDevice,
    unLinkProfilToBmsDevice,
-   // linkDeviceToBim,
    locateBimObject,
 
    createBacnetValue,

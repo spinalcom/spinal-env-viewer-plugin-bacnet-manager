@@ -8,9 +8,17 @@
 import { objectType } from "./bacnetTypes";
 import { commHealth, commStatus, unitShort } from "./format";
 import { liveHealth, SLOW_MS } from "./liveTests";
+import { STATUS_FLAGS } from "./pointStatus";
 
 const WORST = { crit: 3, warn: 2, ok: 1, unknown: 0 };
 const worst = (...healths) => healths.reduce((a, b) => (WORST[b] > WORST[a] ? b : a), "unknown");
+
+const STATUS_ACTIONS = {
+	inAlarm: "Traiter l'alarme sur l'automate, puis relancer l'analyse",
+	fault: "Vérifier le capteur, le câblage et la configuration de l'objet",
+	overridden: "Remettre le commutateur ou le module en automatique : les commandes BACnet n'ont pas d'effet",
+	outOfService: "Repasser l'objet en service (Out_Of_Service) dans l'automate",
+};
 
 export const LEVELS = { crit: "critique", warn: "avertissement", info: "info" };
 
@@ -61,7 +69,7 @@ export function forcedPoints(writes = []) {
 		if (w.result !== "success" || last.has(w.pointId)) continue;
 		last.set(w.pointId, w);
 	}
-	return Array.from(last.values()).filter((w) => w.value !== "relâchée");
+	return Array.from(last.values()).filter((w) => w.value !== "relâchée" && !(w.until && w.until <= Date.now())); // commande temporaire échue : relâchée par l'organ
 }
 
 const label = (d) => (d ? `${d.name || "(sans nom)"}${d.deviceId !== "" && d.deviceId !== undefined ? ` #${d.deviceId}` : ""}` : "—");
@@ -165,6 +173,16 @@ export function analyseCommissioning({ devices = [], allDevices = devices, point
 			if (t.live.ok && t.live.avgMs > SLOW_MS) add("info", d, `Réponse lente en lecture directe (${t.live.avgMs} ms en moyenne, ${t.live.maxMs} ms au plus)`, "Vérifier la charge du réseau (MS/TP, routeur) et l'APDU timeout");
 		}
 
+		// état réel des points (Status_Flags) lu pendant l'analyse complète
+		if (t.status && t.status.read) {
+			for (const flag of STATUS_FLAGS) {
+				const rows = t.status.rows.filter((r) => r.flags.includes(flag.id));
+				if (!rows.length) continue;
+				const sample = rows.slice(0, 3).map((r) => `${objectType(r.typeId).short}${r.instance} ${r.name || ""}`.trim()).join(", ");
+				add("warn", d, `${rows.length} point(s) ${rows.length > 1 ? flag.plural : flag.label} : ${sample}${rows.length > 3 ? ", …" : ""}`, STATUS_ACTIONS[flag.id], rows.length === 1 ? { pointId: rows[0].pointId } : {});
+			}
+		}
+
 		// test d'écriture non intrusif
 		if (t.pilot && t.pilot.total) {
 			for (const r of t.pilot.notReleased) add("crit", d, `${r.object} ${r.name || ""} : priorité 16 non relâchée après le test`.replace(/\s+/g, " "), "Relâcher la priorité 16 depuis la fiche du point", { pointId: r.pointId });
@@ -197,6 +215,7 @@ export function analyseCommissioning({ devices = [], allDevices = devices, point
 			commLabel: st ? st.label : "",
 			live: t.live || null,
 			pilot: t.pilot || null,
+			status: t.status && t.status.read ? { total: t.status.total, read: t.status.read, counts: t.status.counts, rows: t.status.rows.slice(0, 50) } : null,
 		});
 	}
 
@@ -245,6 +264,11 @@ export function analyseCommissioning({ devices = [], allDevices = devices, point
 	if (liveRan.length) {
 		const reachable = liveRan.filter((d) => d.live.ok === d.live.total).length;
 		extraChecks.push({ ok: reachable === liveRan.length, label: `Lecture directe sans erreur (${reachable}/${liveRan.length} automates)` });
+	}
+	const statusRan = perDevice.filter((d) => d.status);
+	if (statusRan.length) {
+		const bad = statusRan.filter((d) => Object.values(d.status.counts).some(Boolean)).length;
+		extraChecks.push({ ok: bad === 0, label: `Aucun point en alarme, en défaut, forcé ou hors service (${statusRan.length - bad}/${statusRan.length} automates)` });
 	}
 	if (pilotRan.length) {
 		const bad = pilotRan.filter((d) => d.pilot.failed > 0).length;

@@ -33,6 +33,11 @@
         <hr />
         <div class="bxa-menu-head">Historique</div>
         <button v-for="o in TIME_SERIES" :key="o.value" type="button" :class="{ on: bulkTimeSeries === o.value }" @click="setBulkTimeSeries(o.value)">{{ o.label }}</button>
+        <template v-if="store.supportsDeadband()">
+          <hr />
+          <div class="bxa-menu-head" :title="DEADBAND_HELP">Seuil de variation</div>
+          <button v-for="o in DEADBANDS" :key="'db' + o.value" type="button" :title="DEADBAND_HELP" @click="applyDeadband(o.value)">{{ o.label }}</button>
+        </template>
         <hr />
         <div class="bxa-menu-head">Indicateurs</div>
         <template v-for="k in INDICATORS">
@@ -141,24 +146,7 @@
       <div class="bxa-empty" v-if="!filtered.length">{{ loading ? "Lecture de l'état de supervision…" : rows.length ? "Aucun automate ne correspond au filtre." : "Aucun automate dans le graphe." }}</div>
     </div>
 
-    <details class="bxa-card bxa-audit" v-if="state.writes.length">
-      <summary>Journal des commandes de la session ({{ state.writes.length }})</summary>
-      <div class="bxa-scroll" style="max-height: 180px">
-        <table class="bxa-table">
-          <thead><tr><th>Heure</th><th>Automate</th><th>Objet</th><th>Valeur</th><th>Prio.</th><th>Résultat</th></tr></thead>
-          <tbody>
-            <tr v-for="(w, i) in state.writes" :key="i">
-              <td>{{ new Date(w.t).toLocaleTimeString("fr-FR") }}</td>
-              <td>{{ w.device }} #{{ w.deviceId }}</td>
-              <td>{{ w.object }} <small>{{ w.point }}</small></td>
-              <td>{{ w.value }}</td>
-              <td>P{{ w.priority }}</td>
-              <td><span class="bxa-tag" :class="w.result === 'success' ? 'ok' : w.result === 'error' ? 'crit' : 'info'">{{ w.result === "success" ? "OK" : w.result === "error" ? "échec" : "en cours" }}</span> <small>{{ w.error }}</small></td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </details>
+    <command-log-card :store="store" />
   </div>
 </template>
 
@@ -166,8 +154,9 @@
 import { commStatus, commHealth, agoSince, COMM_STATUS } from "./store";
 const { spinalPanelManagerService } = require("spinal-env-viewer-panel-manager-service");
 
-import { TIME_SERIES, INDICATORS, savedTimeSeries, saveTimeSeries, timeSeriesLabel, timeSeriesShort } from "./prefs";
+import { TIME_SERIES, INDICATORS, DEADBANDS, DEADBAND_HELP, savedTimeSeries, saveTimeSeries, timeSeriesLabel, timeSeriesShort } from "./prefs";
 import BxaMenu from "./BxaMenu.vue";
+import CommandLogCard from "./CommandLogCard.vue";
 
 
 const NONE = { profile: "", monitored: false, timeSeries: "none", busy: true, hasListener: false, indicators: {} };
@@ -175,11 +164,13 @@ const NONE = { profile: "", monitored: false, timeSeries: "none", busy: true, ha
 
 export default {
   name: "MonitorTab",
-  components: { BxaMenu },
+  components: { BxaMenu, CommandLogCard },
   props: { store: { type: Object, required: true } },
   data() {
     this.TIME_SERIES = TIME_SERIES;
     this.INDICATORS = INDICATORS;
+    this.DEADBANDS = DEADBANDS;
+    this.DEADBAND_HELP = DEADBAND_HELP;
     this.LEGEND = [
       { kind: "bacnet", title: "Communication BACnet", list: COMM_STATUS.bacnet },
       { kind: "ping", title: "Ping réseau", list: COMM_STATUS.ping },
@@ -279,6 +270,11 @@ export default {
     async applyIndicator(kind, enabled) {
       this.busy = true;
       await this.store.run(() => this.store.monitorAction("indicator", this.selected, { kind, enabled }));
+      this.busy = false;
+    },
+    async applyDeadband(value) {
+      this.busy = true;
+      await this.store.run(() => this.store.monitorAction("deadband", this.selected, value));
       this.busy = false;
     },
     toggleOpen(id) {

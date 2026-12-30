@@ -10,8 +10,10 @@ import * as hub from "./hub";
 import { networksInScope, scopeOf } from "./networkScope";
 import { describeUnanswered, newlyAnswered, withoutAddresses, withWatch } from "./unanswered";
 import { LIVE_DEFAULTS, LIVE_FEATURE, WRITE_CHECK_FEATURE, pickLiveSample, pickCommandSample, summarizeLive, summarizePilot } from "./liveTests";
+import { COMMAND_LOG_FEATURE, TIMED_WRITE_FEATURE, describeLog, logOfPoint, timedOfPoint } from "./commandLog";
+import { POINT_STATUS_FEATURE, STATUS_CHUNK, anomaliesOf, summarizeStatus } from "./pointStatus";
 import { savedCollapsed, saveCollapsed } from "./prefs";
-import { objectType, SENSOR_TYPES } from "./bacnetTypes";
+import { objectType, SENSOR_TYPES, explainPropertyError } from "./bacnetTypes";
 
 // modules extraits, réexportés pour les composants qui importent depuis ./store
 export { OBJECT_TYPES, objectType, SENSOR_TYPES } from "./bacnetTypes";
@@ -51,6 +53,7 @@ export function createStore() {
 		error: "",
 		organ: { id: "", name: "", type: "", attributes: [], canRestart: false },
 		opening: 0, // incrémenté une fois l'inventaire chargé : les onglets repartent de zéro à chaque ouverture
+		unlocked: {}, // points non commandables ouverts à la demande : { [id]: { prio, write } }
 		scope: null, // { id, name } du sous-réseau d'ouverture : seul affiché ; null = tout l'organ
 		networks: [], // réseaux affichés (portée)
 		devices: [], // automates affichés (portée)
@@ -74,6 +77,11 @@ export function createStore() {
 		unanswered: [], // IP de découverte sans réponse suivies par l'organ (voir unanswered.js)
 		discoveryPrefill: null, // { entries, at } : adresses à reprendre par l'onglet Découverte
 		writes: [], // journal des écritures de la session
+		commandLog: [], // journal tenu par l'organ (tous les postes), le plus récent en premier
+		timed: [], // commandes temporaires en cours : l'organ les relâchera
+		status: {}, // point id -> { flags, reliability, error, at } : état réel, lu à la demande
+		statusReads: {}, // device id -> { running, done, total, at, error }
+		health: { loading: false, data: null, error: "" },
 		drawer: null, // point id
 		profileFor: "", // automate dont l'éditeur de profil est ouvert
 		toast: null,
@@ -86,6 +94,7 @@ export function createStore() {
 	const pointLoads = {}; // chargements de points en cours, par automate
 	let pointIndex = new Map(); // point id -> { point, deviceId } (non réactif)
 	let unwatchUnanswered = null;
+	let unwatchCommands = null;
 	let allUnanswered = []; // liste complète de l'organ (state.unanswered : seulement le sous-réseau ouvert)
 	let readQueue = Promise.resolve();
 	let session = 0; // incrémenté à chaque ouverture : les suivis d'une session précédente n'écrivent plus dans l'état
@@ -166,6 +175,11 @@ export function createStore() {
 				monitoring: {},
 				supervision: {},
 				communication: {},
+				commandLog: [],
+				timed: [],
+				status: {},
+				statusReads: {},
+				health: { loading: false, data: null, error: "" },
 				drawer: null,
 				profileFor: "",
 			});
@@ -180,6 +194,7 @@ export function createStore() {
 				await store.loadInventory();
 				store.resumeReads(); // lectures déposées avant l'ouverture (ou depuis un autre poste)
 				await store.run(() => store.watchUnanswered());
+				await store.run(() => store.watchCommands());
 				await store.loadSavedReport();
 				// ouvert depuis un sous-réseau : ses automates sont visibles, même s'il avait été replié
 				if (state.scope) state.networks.forEach((n) => Vue.delete(state.collapsed, n.id));
@@ -351,6 +366,16 @@ export function createStore() {
 							entry.live = summarizeLive(sample, sample.map(() => ({ error: e.message || String(e) })));
 						}
 					}
+					// état réel des points (alarme, défaut, forcé, hors service) : inutile sur un automate muet
+					if (store.supportsPointStatus() && d.address && points.length && !(entry.live && entry.live.total && !entry.live.ok)) {
+						const checked = points.filter((p) => p.typeId !== null).slice(0, options.statusPerDevice || LIVE_DEFAULTS.statusPerDevice);
+						onProgress((done + 0.5) / steps, `État des points · ${d.name || d.deviceId}`);
+						try {
+							entry.status = summarizeStatus(checked, await store.readStatus(d, checked));
+						} catch (e) {
+							console.warn("[bacnet assistant] état des points non lu", e);
+						}
+					}
 					done++;
 				}
 				if (pilot) {
@@ -388,6 +413,117 @@ export function createStore() {
 			if (state.scope && saved.scopeKey !== state.scope.id) return;
 			if (!state.scope && saved.scopeKey) return;
 			Object.assign(state.report, { title: saved.title || state.report.title, author: saved.author || "", scope: saved.scope || "", data: saved.data, tests: saved.tests || {}, analysed: true, saved: { at: saved.at, author: saved.author || "" } });
+		},
+
+		has(feature) {
+			return (state.organ.features || []).includes(feature);
+		},
+		supportsPointStatus() {
+			return store.has(POINT_STATUS_FEATURE);
+		},
+		supportsTimedWrite() {
+			return store.has(TIMED_WRITE_FEATURE);
+		},
+		supportsCommandLog() {
+			return store.has(COMMAND_LOG_FEATURE);
+		},
+
+		supportsDeadband() {
+			return store.has("historyDeadband");
+		},
+
+		/* --------------------------------------------- état réel des points */
+		/**
+		 * Lit sur l'automate l'état de points (alarme, défaut, forcé localement, hors service) et les libellés
+		 * manquants, par paquets. Renvoie un résultat par point, dans l'ordre.
+		 */
+		async readStatus(device, points, onProgress = () => {}) {
+			const mine = session;
+			const results = [];
+			for (let i = 0; i < points.length; i += STATUS_CHUNK) {
+				const chunk = points.slice(i, i + STATUS_CHUNK);
+				const texts = chunk.some((p) => !p.labels && ["binary", "multistate"].includes(objectType(p.typeId).kind));
+				const read = await hub.readPointStatus(ctx.organ, device, chunk, { texts });
+				if (mine !== session) return results;
+				const at = Date.now();
+				const status = {};
+				read.forEach((r, k) => {
+					const point = chunk[k];
+					status[point.id] = Object.freeze({ flags: r.flags, reliability: r.reliability, error: r.error || "", at });
+					if (r.labels) {
+						Vue.set(point, "labels", Object.freeze({ ...r.labels }));
+						hub.saveStateLabels(point.id, r.labels);
+					}
+				});
+				state.status = Object.assign({}, state.status, status); // un seul rendu par paquet
+				results.push(...read);
+				onProgress(results.length, points.length);
+			}
+			return results;
+		},
+
+		/** état de tous les points d'un automate (bouton de l'onglet Points) */
+		async readDeviceStatus(deviceId) {
+			const device = store.device(deviceId);
+			const points = (state.points[deviceId] || []).filter((p) => p.typeId !== null);
+			if (!device || !points.length || (state.statusReads[deviceId] || {}).running) return;
+			Vue.set(state.statusReads, deviceId, { running: true, done: 0, total: points.length, at: 0, error: "" });
+			const track = state.statusReads[deviceId];
+			try {
+				const results = await store.readStatus(device, points, (done) => (track.done = done));
+				track.at = Date.now();
+				const sum = summarizeStatus(points, results);
+				if (!sum.read) throw new Error((results[0] && results[0].error) || "aucun état lisible sur cet automate");
+				store.notify(sum.rows.length ? `${sum.rows.length} point(s) en anomalie sur ${sum.read}` : `Aucune anomalie sur ${sum.read} point(s)`);
+			} catch (e) {
+				track.error = e.message || String(e);
+				store.notify(`État non lu : ${track.error}`, true);
+			} finally {
+				track.running = false;
+			}
+		},
+
+		async readPointState(pointId) {
+			const point = store.point(pointId);
+			const device = store.deviceOfPoint(pointId);
+			if (!point || !device) throw new Error("Point introuvable");
+			await store.readStatus(device, [point]);
+			return state.status[pointId];
+		},
+
+		anomalies(pointId) {
+			return anomaliesOf(state.status[pointId]);
+		},
+
+		/* ------------------------------------------- journal et santé de l'organ */
+		async watchCommands() {
+			if (unwatchCommands) unwatchCommands();
+			const mine = session;
+			unwatchCommands = await hub.watchCommands(ctx.organ, ({ log, timed }) => {
+				if (mine !== session) return;
+				const described = describeLog(log, state.knownDevices.length ? state.knownDevices : state.devices);
+				const shown = new Set(state.devices.map((d) => Number(d.deviceId)));
+				state.commandLog = Object.freeze(state.scope ? described.filter((e) => shown.has(Number(e.deviceId))) : described);
+				state.timed = Object.freeze(timed);
+			});
+		},
+		logOf(pointId) {
+			return logOfPoint(state.commandLog, store.deviceOfPoint(pointId), store.point(pointId));
+		},
+		timedOf(pointId) {
+			return timedOfPoint(state.timed, store.deviceOfPoint(pointId), store.point(pointId));
+		},
+
+		async loadHealth() {
+			state.health.loading = true;
+			state.health.error = "";
+			try {
+				state.health.data = await hub.readHealth(ctx.organ);
+			} catch (e) {
+				state.health.error = e.message || String(e);
+			} finally {
+				state.health.loading = false;
+			}
 		},
 
 		/** l'organ traite-t-il les lectures en lot (parallèle, modes, battement de cœur) ? */
@@ -536,19 +672,22 @@ export function createStore() {
 		},
 
 		/* --------------------------------------------------------- pilotage */
-		async write(pointId, value, priority) {
+		/** `durationS` : commande temporaire, relâchée par l'organ au bout de cette durée */
+		async write(pointId, value, priority, durationS = 0) {
 			const point = store.point(pointId);
 			const device = store.deviceOfPoint(pointId);
 			if (!point || !device) throw new Error("Point introuvable");
-			const entry = { t: Date.now(), pointId, device: device.name, deviceId: device.deviceId, point: point.name, object: `${objectType(point.typeId).short}${point.instance}`, value, priority, result: "pending", error: "" };
+			const entry = { t: Date.now(), pointId, device: device.name, deviceId: device.deviceId, point: point.name, object: `${objectType(point.typeId).short}${point.instance}`, value, priority, until: durationS ? Date.now() + durationS * 1000 : 0, result: "pending", error: "" };
 			state.writes.unshift(entry);
 			const live = state.writes[0]; // version réactive
 			try {
-				live.result = await hub.writePoint(ctx.organ, device, point, value, priority);
-				if (live.result === "error") live.error = "refusé par l'automate ou injoignable";
+				if (durationS) {
+					live.until = (await hub.timedWrite(ctx.organ, device, point, value, priority, durationS)).releaseAt;
+					live.result = "success";
+				} else live.result = await hub.writePoint(ctx.organ, device, point, value, priority);
 			} catch (e) {
 				live.result = "error";
-				live.error = e.message;
+				live.error = explainPropertyError(e.message);
 			}
 			return live;
 		},
@@ -792,7 +931,7 @@ export function createStore() {
 		 * (indicateurs de communication BACnet ou de ping, réglés automate par automate).
 		 */
 		async monitorAction(action, deviceIds, option) {
-			const timeSeries = action === "indicator" ? undefined : option;
+			const timeSeries = action === "indicator" || action === "deadband" ? undefined : option;
 			let failed = 0;
 			let lastError = "";
 			for (const id of deviceIds) {
@@ -810,6 +949,7 @@ export function createStore() {
 						next = await hub.startMonitoring(ctx, device, timeSeries || m.timeSeries);
 					} else if (action === "timeSeries") next = hub.setTimeSeries(device, timeSeries);
 					else if (action === "indicator") next = hub.setIndicator(device, option.kind, option.enabled);
+					else if (action === "deadband") next = hub.setDeadband(device, option);
 					Object.assign(m, next);
 				} catch (e) {
 					failed++;
@@ -820,13 +960,16 @@ export function createStore() {
 				}
 			}
 			if (failed && deviceIds.length > 1) {
-				const why = action === "indicator" ? "supervision jamais démarrée" : "profil de supervision manquant";
+				const why = action === "indicator" || action === "deadband" ? "supervision jamais démarrée" : "profil de supervision manquant";
 				store.notify(`${failed} automate(s) ignoré(s) : ${why}`, true);
 			}
 			if (action === "indicator" && failed < deviceIds.length) {
 				const label = option.kind === "ping" ? "Ping réseau" : "Communication BACnet";
 				const n = deviceIds.length - failed;
 				store.notify(`Indicateurs « ${label} » ${option.enabled ? "activés" : "désactivés"} sur ${n} automate(s) : l'organ applique le changement sans redémarrer`);
+			}
+			if (action === "deadband" && failed < deviceIds.length) {
+				store.notify(`Seuil de variation ${option ? `« ${option.replace(".", ",").replace("%", " %")} » appliqué` : "supprimé"} sur ${deviceIds.length - failed} automate(s) (historique « Sur changement »)`);
 			}
 			return lastError;
 		},
@@ -923,6 +1066,8 @@ export function createStore() {
 		dispose() {
 			if (unwatchUnanswered) unwatchUnanswered();
 			unwatchUnanswered = null;
+			if (unwatchCommands) unwatchCommands();
+			unwatchCommands = null;
 			session++;
 			unwatch.forEach((fn) => fn());
 			unwatch = [];
