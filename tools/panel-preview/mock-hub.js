@@ -229,6 +229,10 @@ const takeSlot = () => (organSlots.free > 0 ? (organSlots.free--, Promise.resolv
 const releaseSlot = () => (organSlots.waiters.length ? organSlots.waiters.shift()() : organSlots.free++);
 const REVISION = { "dev-1": "same", "dev-2": "changed", "dev-4": "none" };
 
+// CTA-02 : deux variables non créées, une de moins après relecture
+devices[1].missingPoints = JSON.stringify({ at: Date.now() - 3600e3, total: 2, items: [{ type: 3, instance: 748, reason: "unread" }, { type: 2, instance: 12, reason: "noName" }] });
+export const readMissingPoints = (id) => (id === "dev-2" ? JSON.stringify({ at: Date.now(), total: 1, items: [{ type: 2, instance: 12, reason: "noName" }] }) : "");
+
 export async function submitObjectRead(ctx, device, types, mode = "force") {
 	await wait(80);
 	return { device, mode };
@@ -438,6 +442,10 @@ export async function loadPointSupervision(deviceId, profileId) {
 	const out = {};
 	for (const [k, v] of Object.entries(map)) out[k] = { interval: v.interval, override: v.override, absent: v.absent };
 	return { profile: Object.assign(await describe(name), { linked: true }), points: out };
+}
+export async function loadSupervisedPoints(deviceId, typeIds) {
+	const { points: all } = await loadPointSupervision(deviceId);
+	return Object.fromEntries(Object.entries(all).filter(([k, v]) => typeIds.includes(Number(k.split("_")[0])) && v.interval !== "0"));
 }
 export async function setPointSupervision(deviceId, keys, value) {
 	await wait(300);

@@ -314,6 +314,37 @@ export async function readPointSupervision(profile) {
 }
 
 /**
+ * Points supervisés du profil, pour les types d'objets donnés : { `${typeId}_${instance}`: { interval } }.
+ * Part des intervalles de mesure : les objets non supervisés (souvent la plupart) ne sont pas lus.
+ */
+export function readSupervisedPoints(profile, typeIds) {
+	return withProfile(profile, async () => {
+		const points = {};
+		const add = (typeId, instance, interval) => {
+			if (typeIds.includes(typeId) && interval !== "0") points[`${typeId}_${instance}`] = { interval };
+		};
+		const cached = supervisionCache.get(profile.getId().get());
+		if (cached && cached.stamp !== undefined && cached.stamp === modificationStamp(profile)) {
+			for (const i of cached.data.items) add(i.typeId, i.instance, i.interval);
+			return points;
+		}
+		const [supervision] = await profile.getChildren(["hasGlobalSupervision"]);
+		const [measures] = supervision ? await supervision.getChildren(["hasGlobalMeasures"]) : [];
+		if (!measures) throw new Error("profil incomplet (Supervision manquante)");
+		for (const intervalNode of await measures.getChildren(["hasIntervalTimeNode"])) {
+			const interval = intervalKey(await getAttribute(intervalNode, "Supervision", "IntervalTime"));
+			if (interval === "0") continue;
+			const nodes = (await intervalNode.getChildren(["hasIntervalTime"])).filter((n) => typeIds.includes(typeIdOfItemType(n.getType().get())));
+			await inBatches(nodes, 50, async (node) => {
+				const idx = Number(await getAttribute(node, "default", "IDX"));
+				if (Number.isInteger(idx)) add(typeIdOfItemType(node.getType().get()), idx + 1, interval);
+			});
+		}
+		return points;
+	});
+}
+
+/**
  * Règle la supervision de quelques objets du profil (`keys` : `${typeId}_${instance}`).
  * `value` : "family" (intervalle de la famille, profil automatique seulement), "COV", 0 ou des millisecondes.
  * Dans un profil automatique, le réglage est mémorisé (`intervalOverride`) pour que l'organ le conserve.

@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.3.0
+
+### Variables non créées
+- Onglet « Automates & points » : les objets que l'automate annonce mais que l'organ n'a pas pu créer sont listés avec leur motif, et signalés dans la liste des automates et à la fin d'une lecture. Demande l'organ 3.8.0.
+
+## 2.2.1
+
+### Onglet Alarmes
+- La coche verte n'apparaît que si l'état est confirmé : alarmes supervisées par le profil et automate qui a répondu récemment (15 min, ou trois fois la fréquence la plus rapide de ses alarmes), ou relues depuis moins de 15 min.
+- Sinon un avertissement en donne la raison par automate : supervision arrêtée, alarmes non supervisées, valeurs anciennes. Colonne « Supervisées » et repère « état non confirmé » sur les alarmes concernées.
+
 ## 2.2.0
 
 ### Onglet Alarmes

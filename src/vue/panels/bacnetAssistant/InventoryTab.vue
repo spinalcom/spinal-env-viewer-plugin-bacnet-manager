@@ -44,6 +44,7 @@
               <span v-else-if="read(d.id) && read(d.id).ok === false" class="bxa-tag crit" :title="read(d.id).label">échec</span>
               <span v-else-if="read(d.id) && read(d.id).skipped && !state.pointsLoaded[d.id]" class="bxa-tag" :title="read(d.id).label">=</span>
               <span v-else-if="store.isUnloaded(d.id)" class="bxa-tag warn" title="Objets jamais lus : « Récupérer les variables »">non chargé</span>
+              <span v-else-if="missingOf(d)" class="bxa-tag warn" :title="missingTitle(missingOf(d))">{{ state.pointCounts[d.id] || "…" }} · −{{ missingOf(d).total }}</span>
               <span v-else-if="state.pointsLoaded[d.id]" class="bxa-tag ok">{{ state.pointCounts[d.id] }}</span>
               <span v-else-if="state.pointCounts[d.id]" class="bxa-tag" :title="state.pointCounts[d.id] + ' objet(s) dans le graphe'">{{ state.pointCounts[d.id] }}</span>
             </span>
@@ -125,6 +126,14 @@
         <div v-else class="bxa-indeterminate"></div>
       </div>
       <div class="bxa-small bxa-error" v-if="!reading && curRead.ok === false && points.length">Dernière lecture en échec : {{ curRead.label }}</div>
+      <details class="bxa-missing" v-if="missing && !reading">
+        <summary><md-icon>warning</md-icon> {{ missingTitle(missing) }}</summary>
+        <p class="bxa-small bxa-muted">L'automate annonce ces objets, mais ils sont absents du graphe. « Relire » fait un nouvel essai. Constat du {{ new Date(missing.at).toLocaleString("fr-FR") }}.</p>
+        <ul>
+          <li v-for="m in missing.items" :key="m.key"><b :title="m.typeLabel">{{ m.object }}</b> : {{ m.reason }}</li>
+          <li v-if="missing.total > missing.items.length" class="bxa-muted">… et {{ missing.total - missing.items.length }} autres</li>
+        </ul>
+      </details>
 
       <div class="bxa-toolbar" v-if="points.length">
         <input class="bxa-input bxa-search" type="search" v-model="filter" placeholder="Filtrer (nom, objet, groupe)…" />
@@ -196,6 +205,7 @@ import PointTable from "./PointTable.vue";
 import BxaMenu from "./BxaMenu.vue";
 import ProfileDrawer from "./ProfileDrawer.vue";
 import { anomaliesOf } from "./pointStatus";
+import { parseMissing, missingTitle } from "./missingPoints";
 import { TIME_SERIES, INDICATORS, DEADBANDS, DEADBAND_HELP, savedTimeSeries, saveTimeSeries, timeSeriesLabel, timeSeriesShort } from "./prefs";
 import { PROFILE_INTERVALS, intervalKey, intervalLabel, usesFamilies } from "./profilePlan";
 
@@ -236,6 +246,9 @@ export default {
     },
     curRead() {
       return this.state.reads[this.state.currentDevice] || {};
+    },
+    missing() {
+      return this.device ? parseMissing(this.device.missingPoints) : null;
     },
     reading() {
       return !!(this.curRead.running || this.curRead.queued);
@@ -365,6 +378,10 @@ export default {
       saveTimeSeries(value);
       if (this.mon && this.mon.hasListener) this.monitor("timeSeries", value);
     },
+    missingTitle,
+    missingOf(d) {
+      return parseMissing(d.missingPoints);
+    },
     read(id) {
       return this.state.reads[id];
     },
@@ -419,6 +436,11 @@ export default {
 </script>
 
 <style>
+.bxa-missing { font-size: 12px; border-left: 3px solid #e0a030; padding: 4px 10px; margin: 4px 0; }
+.bxa-missing summary { cursor: pointer; }
+.bxa-missing summary .md-icon { font-size: 16px !important; width: 16px; min-width: 16px; height: 16px; color: #e0a030; }
+.bxa-missing p { margin: 4px 0; }
+.bxa-missing ul { margin: 4px 0; padding-left: 18px; max-height: 160px; overflow: auto; }
 .bxa-tab.bxa-inventory { flex-direction: row; }
 .bxa-card.bxa-devlist { width: 270px; flex: 0 0 auto; display: flex; flex-direction: column; gap: 8px; padding: 8px; min-height: 0; }
 .bxa-devlist-items { flex: 1; }

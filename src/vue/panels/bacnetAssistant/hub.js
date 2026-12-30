@@ -16,7 +16,7 @@ import { SpinalDiscoverModel, SpinalBacnetValueModel, SpinalPilotModel, BACNET_V
 import { SpinalBmsDevice, SpinalBmsNetwork, SpinalBmsEndpoint, SpinalBmsEndpointGroup } from "spinal-model-bmsnetwork";
 import { STATES as DISCOVER_STATES } from "spinal-connector-service";
 import utilities from "../../../js/utilities";
-import { writeProfile, linkProfile, linkedProfile, autoIntervalsOf, updateProfileIntervals as writeIntervals, readPointSupervision, setPointSupervision as writePointSupervision, savePointSettings, listProfiles as listProfileNodes } from "./profileWriter";
+import { writeProfile, linkProfile, linkedProfile, autoIntervalsOf, updateProfileIntervals as writeIntervals, readPointSupervision, readSupervisedPoints, setPointSupervision as writePointSupervision, savePointSettings, listProfiles as listProfileNodes } from "./profileWriter";
 import { categoryOfItemType } from "./profilePlan";
 import { findProfileContext, getProfileContext, setInfo } from "./profileWriter";
 import { parseRules, serializeRules, RULES_INFO_KEY } from "./supervisionRules";
@@ -198,9 +198,16 @@ export async function loadDevices(network) {
 			sadr: info.SADR && typeof info.SADR === "object" ? info.SADR : null,
 			vendorId: info.vendorId,
 			description: info.description || "",
+			missingPoints: info.missingPoints || "", // objets que l'organ n'a pas pu créer (JSON)
 			signature: info.objectSignature || "", // signature des objets, posée par l'organ : automates identiques
 		};
 	});
+}
+
+/** objets non créés à la dernière lecture (l'organ met à jour le nœud avant de terminer la demande) */
+export function readMissingPoints(deviceNodeId) {
+	const node = getNode(deviceNodeId);
+	return (node && node.info.missingPoints && node.info.missingPoints.get()) || "";
 }
 
 /* ------------------------------------------------------------- endpoints */
@@ -701,6 +708,12 @@ export async function loadPointSupervision(deviceId, profileId) {
 		profile: Object.assign(await describeProfile(profile, deviceId), { linked: !!linked && linked.getId().get() === profile.getId().get() }),
 		points: Object.fromEntries(map),
 	};
+}
+
+/** Points supervisés par le profil lié à l'automate, pour ces types d'objets : { `${typeId}_${instance}`: { interval } } */
+export async function loadSupervisedPoints(deviceId, typeIds) {
+	const profile = await linkedProfile(getNode(deviceId));
+	return profile ? readSupervisedPoints(profile, typeIds) : {};
 }
 
 /**

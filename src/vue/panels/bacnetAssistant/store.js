@@ -4,6 +4,7 @@
  * Toutes les données viennent du Hub (graphe + modèles traités par l'organ), via ./hub.
  * L'état réactif ne contient que des objets simples ; les SpinalNode restent dans hub.js.
  */
+import { parseMissing, missingTitle } from "./missingPoints";
 import { buildProfilePlan, intervalKey, PROFILE_OBJECT_TYPES } from "./profilePlan";
 import Vue from "vue";
 import * as hub from "./hub";
@@ -12,7 +13,7 @@ import { describeUnanswered, newlyAnswered, withoutAddresses, withWatch } from "
 import { LIVE_DEFAULTS, LIVE_FEATURE, WRITE_CHECK_FEATURE, pickLiveSample, pickCommandSample, summarizeLive, summarizePilot } from "./liveTests";
 import { COMMAND_LOG_FEATURE, TIMED_WRITE_FEATURE, describeLog, logOfPoint, timedOfPoint } from "./commandLog";
 import { POINT_STATUS_FEATURE, STATUS_CHUNK, anomaliesOf, summarizeStatus } from "./pointStatus";
-import { ALARM_CHUNK, POINT_VALUES_FEATURE, activeAlarms, alarmIsOn, alarmSince, isAlarmPoint, isSummaryAlarm, objectLabel } from "./alarms";
+import { ALARM_CHUNK, ALARM_TYPES, POINT_VALUES_FEATURE, activeAlarms, alarmCoverage, alarmIsOn, alarmSince, isAlarmPoint, isSummaryAlarm, objectLabel } from "./alarms";
 import { savedCollapsed, saveCollapsed } from "./prefs";
 import { objectType, SENSOR_TYPES, explainPropertyError } from "./bacnetTypes";
 
@@ -91,7 +92,8 @@ export function createStore() {
 		status: {}, // point id -> { flags, reliability, error, at } : état réel, lu à la demande
 		statusReads: {}, // device id -> { running, done, total, at, error }
 		health: { loading: false, data: null, error: "" },
-		// alarmes actives : rows triées, devices : { [id automate]: { total, at (relues sur l'automate), error } }
+		// alarmes actives : rows triées, devices : { [id automate]: { total, at (relues sur l'automate), error,
+		// needed, supervised (null : pas encore vérifié), fastestMs, coverageError } }
 		alarms: newAlarms(),
 		drawer: null, // point id
 		profileFor: "", // automate dont l'éditeur de profil est ouvert
@@ -530,7 +532,7 @@ export function createStore() {
 				for (const d of state.devices) {
 					const points = (state.points[d.id] || []).filter(isAlarmPoint);
 					alarmPoints.set(d.id, points);
-					devices[d.id] = { total: points.length, at: 0, error: "", ...pickRead(state.alarms.devices[d.id]) };
+					devices[d.id] = { total: points.length, at: 0, error: "", needed: 0, supervised: null, fastestMs: 0, coverageError: "", ...pickRead(state.alarms.devices[d.id]) };
 					for (const p of points) {
 						unwatchAlarms.push(
 							hub.watchPoint(p.id, (value) => {
@@ -548,11 +550,31 @@ export function createStore() {
 				state.alarms.devices = devices;
 				state.alarms.loaded = true;
 				store._refreshAlarmRows();
+				store._checkAlarmCoverage(state.alarms.devices);
 			} catch (e) {
 				console.error(e);
 				if (mine === session) store.notify(`Alarmes non chargées : ${e.message || e}`, true);
 			} finally {
 				if (mine === session) state.alarms.busy = false;
+			}
+		},
+
+		/** alarmes réellement lues par la supervision (profil de chaque automate) et dernière réponse des automates */
+		async _checkAlarmCoverage(devices) {
+			const mine = session;
+			const ids = Object.keys(devices).filter((id) => devices[id].total);
+			await store.loadCommunication(ids);
+			// profils de plusieurs milliers de points : un à la fois
+			for (const id of ids) {
+				if (mine !== session || state.alarms.devices !== devices) return; // assistant fermé ou liste rechargée
+				if (!(state.monitoring[id] || {}).monitored) continue;
+				try {
+					const supervised = await hub.loadSupervisedPoints(id, ALARM_TYPES);
+					Object.assign(devices[id], alarmCoverage(alarmPoints.get(id) || [], supervised));
+				} catch (e) {
+					console.error(e);
+					devices[id].coverageError = e.message || String(e);
+				}
 			}
 		},
 
@@ -808,6 +830,11 @@ export function createStore() {
 			const { ok = false, skipped = false, reason = "" } = result || {};
 			const device = store.device(id);
 			Vue.set(state.reads, id, { running: false, queued: false, progress: 100, label: ok ? (skipped ? reason : "objets lus") : reason || "échec de lecture", ok, skipped, at: Date.now() });
+			if (ok && device) {
+				device.missingPoints = hub.readMissingPoints(id);
+				const missing = !skipped && parseMissing(device.missingPoints);
+				if (missing) store.notify(`« ${device.name || "(sans nom)"} » (#${device.deviceId}) : ${missingTitle(missing)}, voir la liste au-dessus des points`, true);
+			}
 			if (ok && !skipped) await store.run(() => store.loadPoints(id, { force: true }));
 			if (ok && state.supervision[id]) store.loadPointSupervision(id); // l'organ a pu créer ou mettre à jour le profil
 			else if (ok && skipped && !state.points[id] && id === state.currentDevice) await store.run(() => store.loadPoints(id));

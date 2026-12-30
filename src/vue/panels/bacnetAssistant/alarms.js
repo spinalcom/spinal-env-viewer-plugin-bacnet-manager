@@ -11,6 +11,7 @@ export const ALARM_CHUNK = 100;
 
 const BINARY_INPUT = 3;
 const BINARY_VALUE = 5;
+export const ALARM_TYPES = [BINARY_INPUT, BINARY_VALUE];
 const ALARM_WORDS = new Set(["alarm", "alarms", "alarme", "alarmes", "defaut", "defauts", "def", "fault", "faults", "failure", "panne", "trip", "tripped"]);
 /** acquittements, et réglages d'une alarme (valeurs binaires) : pas des alarmes */
 const ACK_WORDS = new Set(["reset", "ack", "acquit", "acquittement", "rearmement"]);
@@ -69,3 +70,49 @@ export function alarmSince(p, history) {
 }
 
 export const objectLabel = (p) => `${objectType(p.typeId).short}${p.instance}`;
+
+/** au-delà, une relecture ou une dernière réponse ne prouve plus l'état actuel */
+export const FRESH_MS = 15 * 60000;
+
+/** alarmes à superviser : les synthèses ne comptent pas quand les alarmes détaillées existent */
+export function alarmsToSupervise(points) {
+	const alarms = points.filter(isAlarmPoint);
+	const detailed = alarms.filter((p) => !isSummaryAlarm(p));
+	return detailed.length ? detailed : alarms;
+}
+
+/**
+ * Part des alarmes lues par la supervision d'après le profil : { needed, supervised, fastestMs }
+ * (supervision : { `${typeId}_${instance}`: { interval } } ; fastestMs : 0 si tout est en COV).
+ */
+export function alarmCoverage(points, supervision) {
+	const needed = alarmsToSupervise(points);
+	const intervals = needed.map((p) => String((supervision[`${p.typeId}_${p.instance}`] || {}).interval || "0")).filter((i) => i !== "0");
+	const polled = intervals.map(Number).filter(Number.isFinite);
+	return { needed: needed.length, supervised: intervals.length, fastestMs: polled.length ? Math.min(...polled) : 0 };
+}
+
+const timeOf = (v) => (typeof v === "number" ? v : Date.parse(v)) || 0;
+
+/**
+ * Peut-on se fier aux valeurs des alarmes d'un automate ? { ok, why, lastAt }
+ * why : "" | "checking" | "error" | "stopped" | "none" (aucune supervisée) | "partial" | "never" (aucune réponse connue) | "old"
+ * track : { at, supervised, needed, fastestMs, coverageError } ; comm : indicateurs publiés par l'organ.
+ */
+export function alarmTrust(track, monitored, comm, now = Date.now()) {
+	if (track.at && now - track.at < FRESH_MS) return { ok: true, why: "", lastAt: track.at };
+	const c = comm || {};
+	const bacnet = timeOf(c.bacnetLast);
+	// en COV seul, l'automate ne répond qu'à un changement : le ping montre que l'organ tourne
+	const last = track.fastestMs ? bacnet : Math.max(bacnet, timeOf(c.pingLast));
+	const no = (why) => ({ ok: false, why, lastAt: Math.max(track.at || 0, bacnet) });
+	if (!monitored) return no("stopped");
+	if (track.coverageError) return no("error");
+	if (track.supervised === null || track.supervised === undefined) return no("checking");
+	if (!track.supervised) return no("none");
+	if (!last) return no("never");
+	// l'automate doit répondre au moins à la fréquence la plus rapide de ses alarmes
+	if (now - last > Math.max(FRESH_MS, 3 * track.fastestMs)) return no("old");
+	if (track.supervised < track.needed) return no("partial");
+	return { ok: true, why: "", lastAt: last };
+}
